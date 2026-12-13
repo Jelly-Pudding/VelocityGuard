@@ -1,0 +1,6 @@
+name: VelocityGuardRig
+version: '1'
+main: com.jellypudding.velocityGuard.rig.RigPlugin
+api-version: '${apiVersion}'
+description: Plays scripted clients against VelocityGuard. Never ships.
+depend: [VelocityGuard]

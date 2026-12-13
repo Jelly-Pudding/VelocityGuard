@@ -19,9 +19,6 @@ public class PlayerMovementState {
     // Position from the last accepted packet.
     public Location lastPosition;
 
-    // Last position that passed every check (the anchor a setback rewinds to).
-    public Location lastValidPosition;
-
     // Wall-clock time when the last packet was received.
     public long lastPacketMs;
 
@@ -39,7 +36,7 @@ public class PlayerMovementState {
     // Wall-clock time of the last riptide use.
     public long lastRiptideMs;
 
-    // Explosion knockback (wind charge, wind burst, TNT) sent to the client but not yet seen in movement.
+    // Velocity the server sent to the client but not yet seen in movement.
     public double pendingVelocityY;
     public double pendingVelocityH;
     public long lastVelocityMs;
@@ -64,10 +61,12 @@ public class PlayerMovementState {
     public volatile boolean awaitingTeleport;
     public int teleportAnchorTxnId;
 
-    public boolean awaitingSetback;
-    public Location setbackTarget;
+    // The target stays null until the main thread has moved the player.
+    public volatile boolean awaitingSetback;
+    public volatile Location setbackTarget;
     public long lastSetbackMs;
-    public int setbackAnchorTxnId;
+    public long setbackHoldUntilMs;
+    public volatile int setbackAnchorTxnId;
 
     // Air-tick counter for flight detection.
     public int airTicks;
@@ -101,7 +100,6 @@ public class PlayerMovementState {
 
     public PlayerMovementState(Location startPosition, long currentTimeMs) {
         this.lastPosition     = startPosition.clone();
-        this.lastValidPosition = startPosition.clone();
         this.lastPacketMs     = currentTimeMs;
         initTimer();
     }
@@ -117,17 +115,21 @@ public class PlayerMovementState {
     }
 
     public void reset(Location position, long currentTimeMs) {
-        this.trackedSpeed     = 0.0;
-        this.trackedVelocityY = 0.0;
-        this.wasOnGround      = true;
-        this.lastPosition     = position.clone();
-        this.lastValidPosition = position.clone();
-        this.lastPacketMs     = currentTimeMs;
-        this.violationBuffer  = 0.0;
+        anchor(position, currentTimeMs, true);
         this.airTicks         = 0;
         this.timerViolations  = 0.0;
         this.awaitingSetback  = false;
         this.awaitingTeleport = false;
+    }
+
+    // Restarts tracking from a position without judging how the player got there.
+    public void anchor(Location position, long currentTimeMs, boolean onGround) {
+        this.trackedSpeed     = 0.0;
+        this.trackedVelocityY = 0.0;
+        this.wasOnGround      = onGround;
+        this.lastPosition     = position.clone();
+        this.lastPacketMs     = currentTimeMs;
+        this.violationBuffer  = 0.0;
     }
 
     public int nextTransactionId() {

@@ -1,6 +1,7 @@
 package com.jellypudding.velocityGuard.listeners;
 
 import com.jellypudding.velocityGuard.VelocityGuard;
+import com.jellypudding.velocityGuard.utils.MovementUtils;
 import org.bukkit.Location;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Entity;
@@ -16,7 +17,8 @@ import org.bukkit.scheduler.BukkitRunnable;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.network.Connection;
-import net.minecraft.network.protocol.game.ClientboundExplodePacket;
+import net.minecraft.network.protocol.game.ClientboundAddEntityMotionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
@@ -162,6 +164,11 @@ public class PacketListener implements Listener {
                                 double y = movePacket.getY(0);
                                 double z = movePacket.getZ(0);
 
+                                if (!MovementUtils.isWithinWorldLimits(x, y, z)) {
+                                    plugin.getMovementChecker().rejectMovement(player);
+                                    return;
+                                }
+
                                 Location from = player.getLocation();
                                 Location to = new Location(player.getWorld(), x, y, z);
 
@@ -188,6 +195,11 @@ public class PacketListener implements Listener {
                                 double packetX = vehiclePacket.movingTo().position().x;
                                 double packetY = vehiclePacket.movingTo().position().y;
                                 double packetZ = vehiclePacket.movingTo().position().z;
+
+                                if (!MovementUtils.isWithinWorldLimits(packetX, packetY, packetZ)) {
+                                    plugin.getMovementChecker().rejectMovement(player);
+                                    return;
+                                }
 
                                 Location vehicleLocation = vehicle.getLocation();
 
@@ -222,12 +234,24 @@ public class PacketListener implements Listener {
 
                 @Override
                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-                    if (msg instanceof ClientboundExplodePacket explode
-                            && explode.playerKnockback().isPresent()) {
-                        Vec3 kb = explode.playerKnockback().get();
-                        plugin.getMovementChecker().recordServerVelocity(player, kb.x, kb.y, kb.z);
+                    // Knockback and Lunge and plugin velocity replace what the client had. Explosions add to it.
+                    if (msg instanceof ClientboundSetEntityMotionPacket motion) {
+                        if (motion.id() == player.getEntityId()) {
+                            recordServerVelocity(motion.movement(), false);
+                        }
+                    } else if (msg instanceof ClientboundAddEntityMotionPacket motion) {
+                        Entity vehicle = player.getVehicle();
+                        if (motion.id() == player.getEntityId()
+                                || (vehicle != null && motion.id() == vehicle.getEntityId())) {
+                            recordServerVelocity(motion.impulse(), true);
+                        }
                     }
                     super.write(ctx, msg, promise);
+                }
+
+                private void recordServerVelocity(Vec3 velocity, boolean additive) {
+                    plugin.getMovementChecker().recordServerVelocity(
+                            player, velocity.x, velocity.y, velocity.z, additive);
                 }
             });
 

@@ -1,5 +1,5 @@
 # VelocityGuard Plugin
-**VelocityGuard** is a Minecraft Paper 26.3 lenient anti-cheat plugin that prevents extreme speed and flight cheats. Although it was custom built for [minecraftoffline.net](https://www.minecraftoffline.net), any server can use it. The plugin intercepts movement packets and runs a server-side physics simulation to predict the maximum displacement a player could legitimately produce each tick. It treats every movement packet as exactly one game tick and polices the rate of those packets against a server-anchored clock which means detection is consistent regardless of a player's ping and is immune to "timer" cheats that speed up the client's game loop. A developer API is also provided for other plugins to enforce flight checks on specific players on demand (e.g. within a no-fly zone).
+**VelocityGuard** is a Minecraft Paper 26.4 lenient anti-cheat plugin that prevents extreme speed and flight cheats. Although it was custom built for [minecraftoffline.net](https://www.minecraftoffline.net), any server can use it. The plugin intercepts movement packets and runs a server-side physics simulation to predict the maximum displacement a player could legitimately produce each tick. It treats every movement packet as exactly one game tick and polices the rate of those packets against a server-anchored clock which means detection is consistent regardless of a player's ping and is immune to "timer" cheats that speed up the client's game loop. A developer API is also provided for other plugins to enforce flight checks on specific players on demand (e.g. within a no-fly zone).
 
 ## Features
 - **Full 3D Physics Simulation**: Speed and flight checks are based on Minecraft's actual movement equations for both horizontal and vertical axes.
@@ -7,10 +7,10 @@
 - **Transaction-Based Timing**: A ping/pong (transaction) packet is sent to each player every tick; the forced echo gives a server-anchored clock used to keep timing honest under network jitter.
 - **Direct Detection**: Detects cheating at the packet level on the Netty thread before the server processes the move.
 - **Violation Buffer**: Excess displacement accumulates in a buffer that decays on clean packets so a single lag spike should not trigger a false positive.
-- **Setback Enforcement**: On a confirmed violation the player is rubber-banded to their last valid position.
-- **Adaptive Exemptions**: Handles knockback, explosion launches (wind charges, wind burst maces, TNT), riptide, geysers, elytra landing, potions, boats, horses, swimming, levitation, and happy ghasts automatically.
+- **Setback Enforcement**: On a confirmed violation the player is returned to the position the server holds for them. A setback never goes to a position the client claimed.
+- **Adaptive Exemptions**: Handles knockback, spear lunges, explosion launches (wind charges, wind burst maces, TNT), velocity set by other plugins, riptide, geysers, elytra landing, potions, boats, horses, swimming, levitation, and happy ghasts automatically.
 - **Leniency Multiplier**: A single top-level knob to loosen all checks at once without touching individual parameters.
-- **Toggleable Flight Check**: Physics-based Y simulation catches hover and ascent cheats.
+- **Tolerated Flight**: Flight below a configurable speed is left alone. Anything faster is stopped. Set the speeds to 0 to stop all flight.
 - **Developer API**: Lets other plugins enforce no-fly zones on specific players on demand.
 
 ## Installation
@@ -80,12 +80,16 @@ checks:
     max-violations: 5
 
   flight:
-    # Physics-based vertical (Y-axis) flight simulation.
-    # Simulates gravity each tick (vy = (vy - 0.08) * 0.98) and flags players
-    # whose upward displacement exceeds what a legitimate jump trajectory allows.
-    # Catches hover and ascent cheats.
+    # Vertical check. Gravity is simulated each tick (vy = (vy - 0.08) * 0.98)
+    # and a climb beyond what a jump allows is flagged.
     # Disable if you only want horizontal speed enforcement.
     enabled: true
+
+    # Flight below these speeds is tolerated. Values are in blocks per second.
+    # Creative flight is about 11 across and 7.5 up. Sprint flying is about 22 across.
+    # Set both to 0 to treat any hover or climb as a violation.
+    max-horizontal-speed: 22.0
+    max-vertical-speed: 10.0
 
 settings:
   # Verbose per-packet logging. Enable only for testing.
@@ -96,8 +100,8 @@ settings:
 1. The plugin intercepts `ServerboundMovePlayerPacket` on the Netty thread before the server processes it. Each position-changing packet is treated as exactly one game tick.
 2. A transaction (ping) packet is sent to each player every server tick; the client must echo it back immediately, giving a server-anchored clock the client cannot speed up. Each movement packet adds 50 ms to a running balance and if that balance runs ahead of real time, the client is sending packets faster than 20/s and is flagged.
 3. Minecraft's ground/air movement equations are run for the tick, applying block friction (normal, ice, blue ice, slime), air drag, sprint/jump boost, water drag, and Speed/Slowness potion modifiers. Whilst gliding, the elytra physics model is used instead (0.99 horizontal drag, dive-to-horizontal conversion, and firework thrust toward a terminal speed). The result is the maximum a player could legitimately move in that single tick.
-4. The player's Y velocity is simulated under gravity (`vy = (vy − 0.08) × 0.98` per tick), predicting the maximum upward displacement from the last known velocity. This catches both hover cheats and upward speed cheats.
-5. Any excess in the speed/flight checks accumulates in a per-player violation buffer that decays on clean packets. When the buffer exceeds `violation-threshold` (or the timer check exceeds `max-violations`), the player is rubber-banded to their last valid position and the resulting teleport re-anchors their tracked state.
+4. The player's Y velocity is simulated under gravity (`vy = (vy − 0.08) × 0.98` per tick), predicting the maximum upward displacement from the last known velocity. A climb counts as excess once it is beyond both that prediction and `max-vertical-speed`. Movement through the air is likewise allowed up to `max-horizontal-speed`.
+5. Any excess in the speed/flight checks accumulates in a per-player violation buffer that decays on clean packets. When the buffer exceeds `violation-threshold` (or the timer check exceeds `max-violations`), the offending packet is dropped and the player is set back to where the server holds them. Tracking resumes from there once the client has confirmed the teleport.
 
 ## Commands
 - `/velocityguard reload`: Reloads the plugin configuration (requires the `velocityguard.admin` permission).
@@ -152,6 +156,9 @@ api.isFlightEnforcementActive(player);
 ```
 
 Player data is cleaned up automatically on disconnect, so you only need to call `disableFlightEnforcement` on zone exit, not on quit.
+
+## Testing
+`./gradlew rig` starts a Paper server with the plugin on it and plays scripted clients against it. See [testing/README.md](testing/README.md).
 
 ## Support Me
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/K3K715TC1R)

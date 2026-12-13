@@ -24,6 +24,8 @@ public class ConfigManager {
     private final double leniencyMultiplier;
 
     private final boolean flightCheckEnabled;
+    private final double  flightMaxHorizontal;
+    private final double  flightMaxVertical;
 
     private final boolean timerCheckEnabled;
     private final long    timerDriftNanos;
@@ -43,6 +45,9 @@ public class ConfigManager {
     private static final double DEF_VEHICLE_ICE_SPEED_MULT  = 4.3;
     private static final double DEF_LENIENCY_MULTIPLIER     = 1.50;
     private static final boolean DEF_FLIGHT_CHECK_ENABLED   = true;
+    private static final double  DEF_FLIGHT_MAX_HORIZONTAL  = 22.0;
+    private static final double  DEF_FLIGHT_MAX_VERTICAL    = 10.0;
+    private static final double  TICKS_PER_SECOND           = 20.0;
     private static final boolean DEF_TIMER_CHECK_ENABLED     = true;
     private static final int     DEF_TIMER_DRIFT_MILLIS      = 120;
     private static final int     DEF_TIMER_MAX_VIOLATIONS    = 5;
@@ -63,6 +68,8 @@ public class ConfigManager {
         vehicleIceSpeedMultiplier = Math.max(1.0, config.getDouble("checks.speed.vehicle-ice-speed-multiplier", DEF_VEHICLE_ICE_SPEED_MULT));
         leniencyMultiplier        = Math.max(1.0, config.getDouble("checks.leniency-multiplier",               DEF_LENIENCY_MULTIPLIER));
         flightCheckEnabled        = config.getBoolean("checks.flight.enabled", DEF_FLIGHT_CHECK_ENABLED);
+        flightMaxHorizontal       = Math.max(0.0, config.getDouble("checks.flight.max-horizontal-speed", DEF_FLIGHT_MAX_HORIZONTAL)) / TICKS_PER_SECOND;
+        flightMaxVertical         = Math.max(0.0, config.getDouble("checks.flight.max-vertical-speed",   DEF_FLIGHT_MAX_VERTICAL))   / TICKS_PER_SECOND;
 
         timerCheckEnabled  = config.getBoolean("checks.timer.enabled", DEF_TIMER_CHECK_ENABLED);
         timerDriftNanos    = Math.max(0, config.getInt("checks.timer.drift-millis", DEF_TIMER_DRIFT_MILLIS)) * 1_000_000L;
@@ -83,6 +90,9 @@ public class ConfigManager {
     public double getVehicleIceSpeedMultiplier()  { return vehicleIceSpeedMultiplier; }
     public double getLeniencyMultiplier()         { return leniencyMultiplier; }
     public boolean isFlightCheckEnabled()         { return flightCheckEnabled; }
+    // Blocks per tick. Zero means no flight is tolerated.
+    public double  getFlightMaxHorizontal()       { return flightMaxHorizontal; }
+    public double  getFlightMaxVertical()         { return flightMaxVertical; }
     public boolean isTimerCheckEnabled()          { return timerCheckEnabled; }
     public long    getTimerDriftNanos()           { return timerDriftNanos; }
     public int     getTimerMaxViolations()        { return timerMaxViolations; }

@@ -1,0 +1,136 @@
+// The test rig. It starts a real server with the plugin on it and plays scripted clients against it.
+// It has a source set of its own and nothing here reaches the jar. See testing/README.md.
+
+import java.time.Duration
+
+def rigFilter = (findProperty("rig.filter") ?: "").toString()
+def rigName = (findProperty("rig.name") ?: new Date().format("yyyy-MM-dd_HH-mm-ss")).toString()
+def rigPort = (findProperty("rig.port") ?: "25598").toString()
+// Seconds the server may run before it is ended.
+def rigLimit = (findProperty("rig.limit") ?: "600").toString().toInteger()
+
+def rigServerDir = layout.buildDirectory.dir("rig-server").get().asFile
+def rigOut = layout.buildDirectory.dir("rig/${rigName}").get().asFile
+def rigLatest = layout.buildDirectory.file("rig/latest.txt").get().asFile
+def rigPluginJar = layout.buildDirectory.file("rig-plugin/velocityguard-rig.jar")
+
+// The rig plugin declares the API version the plugin itself is built for.
+def rigApiVersion = (file("src/main/resources/plugin.yml").text =~ /api-version:\s*'?([0-9.]+)'?/)[0][1]
+
+def rigProperties = [
+    "online-mode"                  : "false",
+    "white-list"                   : "false",
+    "enforce-secure-profile"       : "false",
+    "server-ip"                    : "127.0.0.1",
+    "server-port"                  : rigPort,
+    "level-name"                   : "world",
+    "level-type"                   : "minecraft\\:flat",
+    "generate-structures"          : "false",
+    "gamemode"                     : "survival",
+    "difficulty"                   : "peaceful",
+    // Vanilla would kick a hovering player long before the plugin has had its say.
+    "allow-flight"                 : "true",
+    "spawn-protection"             : "0",
+    "network-compression-threshold": "-1",
+    "enable-rcon"                  : "false",
+    "enable-query"                 : "false",
+    "view-distance"                : "4",
+    "simulation-distance"          : "4",
+    "max-players"                  : "64",
+    "pause-when-empty-seconds"     : "-1",
+    "motd"                         : "VelocityGuard test rig"
+]
+
+sourceSets {
+    rig {
+        java.srcDirs = [file("testing/src/java")]
+        resources.srcDirs = [file("testing/src/resources")]
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+    }
+}
+
+tasks.named("processRigResources") {
+    inputs.property "apiVersion", rigApiVersion
+    filesMatching("plugin.yml") {
+        expand apiVersion: rigApiVersion
+    }
+}
+
+tasks.register("rigJar", Jar) {
+    group = "rig"
+    description = "Builds the plugin that plays the test clients."
+    from sourceSets.rig.output
+    archiveFileName = "velocityguard-rig.jar"
+    destinationDirectory = layout.buildDirectory.dir("rig-plugin")
+    manifest.attributes("paperweight-mappings-namespace": "mojang")
+}
+
+tasks.register("rigPrepare") {
+    group = "rig"
+    description = "Sets up an empty server folder with the plugin and the rig in it."
+    dependsOn "jar", "rigJar"
+    def pluginJar = tasks.named("jar").flatMap { it.archiveFile }
+    def buildDir = layout.buildDirectory.get().asFile
+    doLast {
+        if (!rigServerDir.toPath().startsWith(buildDir.toPath())) {
+            throw new GradleException("The test server must sit inside the build folder.")
+        }
+        // Every run starts on untouched ground and with the settings the plugin ships.
+        rigServerDir.mkdirs()
+        project.delete(rigServerDir.listFiles().findAll {
+            it.name.startsWith("world") || it.name in ["plugins", "logs", "crash-reports"]
+        })
+        def plugins = new File(rigServerDir, "plugins")
+        plugins.mkdirs()
+        rigOut.mkdirs()
+        project.copy {
+            from pluginJar, rigPluginJar
+            into plugins
+        }
+        new File(rigServerDir, "server.properties").setText(
+            rigProperties.collect { key, value -> "${key}=${value}" }.join("\n") + "\n", "UTF-8")
+        // A test server has no business in anyone's usage statistics.
+        def stats = new File(plugins, "bStats")
+        stats.mkdirs()
+        new File(stats, "config.yml").setText("enabled: false\n", "UTF-8")
+        rigLatest.setText(rigOut.absolutePath + "\n", "UTF-8")
+    }
+}
+
+tasks.register("rigServer", JavaExec) {
+    group = "rig"
+    description = "Runs the test server until the rig has played its cases."
+    dependsOn "rigPrepare"
+    classpath = configurations.mojangMappedServerRuntime
+    mainClass = "org.bukkit.craftbukkit.Main"
+    workingDir = rigServerDir
+    args "--nogui"
+    jvmArgs "-Xmx1G"
+    // Starting this server accepts the Minecraft EULA. See https://aka.ms/MinecraftEULA
+    systemProperty "com.mojang.eula.agree", "true"
+    systemProperty "rig.out", rigOut.absolutePath
+    systemProperty "rig.filter", rigFilter
+    systemProperty "rig.port", rigPort
+    standardInput = new ByteArrayInputStream(new byte[0])
+    // The summary decides whether the run passed. A crashed server still gets its verdict.
+    ignoreExitValue = true
+    timeout = Duration.ofSeconds(rigLimit)
+    // A JavaExec task is never up to date by itself but the folder it works in must exist first.
+    doFirst { rigServerDir.mkdirs() }
+}
+
+tasks.register("rig") {
+    group = "rig"
+    description = "Starts a server and plays the test cases. Pass a filter with the rig.filter property."
+    dependsOn "rigServer"
+    doLast {
+        def summary = new File(rigOut, "summary.txt")
+        if (!summary.isFile()) {
+            throw new GradleException("The rig wrote no summary. The server log is in ${rigServerDir}/logs/latest.log")
+        }
+        println summary.getText("UTF-8")
+        if (!summary.readLines("UTF-8").any { it.startsWith("RESULT PASSED") }) {
+            throw new GradleException("The rig did not pass. Results are in ${rigOut}")
+        }
+    }
+}

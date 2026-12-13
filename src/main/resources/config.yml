@@ -64,12 +64,16 @@ checks:
     max-violations: 5
 
   flight:
-    # Physics-based vertical (Y-axis) flight simulation.
-    # Simulates gravity each tick (vy = (vy - 0.08) * 0.98) and flags players
-    # whose upward displacement exceeds what a legitimate jump trajectory allows.
-    # Catches hover and ascent cheats.
+    # Vertical check. Gravity is simulated each tick (vy = (vy - 0.08) * 0.98)
+    # and a climb beyond what a jump allows is flagged.
     # Disable if you only want horizontal speed enforcement.
     enabled: true
+
+    # Flight below these speeds is tolerated. Values are in blocks per second.
+    # Creative flight is about 11 across and 7.5 up. Sprint flying is about 22 across.
+    # Set both to 0 to treat any hover or climb as a violation.
+    max-horizontal-speed: 22.0
+    max-vertical-speed: 10.0
 
 settings:
   # Verbose per-packet logging. Enable only for testing.

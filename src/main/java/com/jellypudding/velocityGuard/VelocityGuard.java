@@ -91,7 +91,5 @@ public final class VelocityGuard extends JavaPlugin {
     public void reloadConfigManager() {
         reloadConfig();
         this.configManager = new ConfigManager(this);
-        this.movementChecker = new MovementChecker(this);
-        this.api = new VelocityGuardAPI(this);
     }
 }

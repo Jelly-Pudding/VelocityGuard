@@ -31,13 +31,23 @@ public class MovementChecker {
     private final Map<UUID, FlightEnforcementConfig> flightEnforcedPlayers = new ConcurrentHashMap<>();
 
     private static final double SETBACK_RESYNC_TOLERANCE   = 0.5;
-    private static final double SETBACK_RESYNC_TOLERANCE_Y = 2.0;
+    private static final double SETBACK_RESYNC_TOLERANCE_Y = 0.5;
 
     private static final long SETBACK_RETELEPORT_MS = 500L;
+
+    // A setback always costs this long. A client that confirms at once would otherwise
+    // get one free move per setback and could outrun the limit that way.
+    private static final long SETBACK_HOLD_MS = 150L;
 
     private static final long SERVER_VELOCITY_WINDOW_MS = 3_000L;
 
     private static final int MAX_CATCHUP_TICKS = 4;
+
+    // Vanilla refuses anything longer. Checked before a block is looked up.
+    private static final double MAX_PACKET_DISTANCE_SQ = 20.0 * 20.0;
+
+    // How far a client may be from the server position and still be taken at its word after a teleport.
+    private static final double MAX_RESYNC_DISTANCE_SQ = 10.0 * 10.0;
 
     public MovementChecker(VelocityGuard plugin) {
         this.plugin = plugin;
@@ -53,95 +63,63 @@ public class MovementChecker {
         final ConfigManager cfg = plugin.getConfigManager();
 
         PlayerMovementState state = playerStates.computeIfAbsent(
-                id, k -> new PlayerMovementState(to, now));
+                id, k -> new PlayerMovementState(from, now));
 
-        if (state.awaitingSetback && state.setbackTarget != null) {
-            double sdx = to.getX() - state.setbackTarget.getX();
-            double sdz = to.getZ() - state.setbackTarget.getZ();
-            double sHoriz = Math.sqrt(sdx * sdx + sdz * sdz);
-            double sVert  = Math.abs(to.getY() - state.setbackTarget.getY());
-            boolean atTarget = sHoriz <= SETBACK_RESYNC_TOLERANCE && sVert <= SETBACK_RESYNC_TOLERANCE_Y;
-
-            if (atTarget || state.transactionAcknowledged(state.setbackAnchorTxnId)) {
-                state.awaitingSetback = false;
-                if (!atTarget && player.isGliding()) {
-                    state.reset(to, now);
-                    state.trackedSpeed = PhysicsEngine.ELYTRA_FIREWORK_TERMINAL;
-                } else {
-                    state.reset(state.setbackTarget, now);
+        if (state.awaitingSetback) {
+            Location target = state.setbackTarget;
+            boolean confirmed = target != null && now >= state.setbackHoldUntilMs
+                    && (isAtSetbackTarget(to, target) || state.transactionAcknowledged(state.setbackAnchorTxnId));
+            if (!confirmed) {
+                if (now - state.lastSetbackMs > SETBACK_RETELEPORT_MS) {
+                    state.lastSetbackMs = now;
+                    teleportToServerPosition(player, state);
                 }
-                state.wasOnGround = clientOnGround;
-                return true;
+                if (plugin.isDebugEnabled()) {
+                    plugin.getLogger().info(String.format(
+                            "[VG-Setback] %s PINNED: client at (%.1f,%.1f,%.1f) - denying",
+                            player.getName(), to.getX(), to.getY(), to.getZ()));
+                }
+                return false;
             }
-
-            if (now - state.lastSetbackMs > SETBACK_RETELEPORT_MS) {
-                teleportToTarget(player, state.setbackTarget.clone());
-                state.lastSetbackMs = now;
-            }
-            if (plugin.isDebugEnabled()) {
-                plugin.getLogger().info(String.format(
-                        "[VG-Setback] %s PINNED: client at (%.1f,%.1f,%.1f) target (%.1f,%.1f,%.1f) - denying",
-                        player.getName(), to.getX(), to.getY(), to.getZ(),
-                        state.setbackTarget.getX(), state.setbackTarget.getY(), state.setbackTarget.getZ()));
-            }
-            return false;
+            // This packet is judged from the target like any other. Waving it through would hand out a free move per setback.
+            state.reset(target, now);
+            state.wasOnGround = clientOnGround;
         }
 
         if (state.awaitingTeleport) {
-            boolean confirmed = state.transactionAcknowledged(state.teleportAnchorTxnId)
-                    || (state.settleUntilMs > 0 && now >= state.settleUntilMs);
-            if (!confirmed) {
-                state.lastPosition     = to.clone();
-                state.lastValidPosition = to.clone();
-                state.lastPacketMs     = now;
-                state.trackedSpeed     = 0.0;
-                state.trackedVelocityY = 0.0;
-                state.violationBuffer  = 0.0;
-                state.wasOnGround      = clientOnGround;
-                return true;
+            if (state.transactionAcknowledged(state.teleportAnchorTxnId)
+                    || (state.settleUntilMs > 0 && now >= state.settleUntilMs)) {
+                state.awaitingTeleport = false;
+                state.settleUntilMs    = 0;
             }
-            state.awaitingTeleport = false;
-            state.settleUntilMs    = 0;
-            state.lastPosition     = to.clone();
-            state.lastValidPosition = to.clone();
-            state.lastPacketMs     = now;
-            state.trackedSpeed     = 0.0;
-            state.trackedVelocityY = 0.0;
-            state.violationBuffer  = 0.0;
-            state.wasOnGround      = clientOnGround;
-            return true;
+            return resync(state, from, to, now, clientOnGround);
         }
 
         if (now < state.blockedUntilMs) return false;
         if (state.blockedUntilMs > 0) {
-            state.blockedUntilMs  = 0;
-            state.lastPosition    = to.clone();
-            state.lastValidPosition = to.clone();
-            state.lastPacketMs    = now;
-            state.trackedSpeed    = 0.0;
-            state.trackedVelocityY = 0.0;
-            state.violationBuffer = 0.0;
-            state.wasOnGround     = clientOnGround;
-            return true;
+            state.blockedUntilMs = 0;
+            return resync(state, from, to, now, clientOnGround);
         }
 
         GameMode gm = player.getGameMode();
         if (gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR) {
-            state.wasInCreative   = true;
-            state.lastPosition    = to.clone();
-            state.lastValidPosition = to.clone();
-            state.lastPacketMs    = now;
-            state.trackedSpeed    = 0.0;
-            state.trackedVelocityY = 0.0;
-            state.wasOnGround     = true;
-            state.airTicks        = 0;
+            state.wasInCreative = true;
+            state.anchor(isNearServerPosition(from, to) ? to : from, now, true);
+            state.airTicks = 0;
             return true;
         }
 
         if (state.wasInCreative) {
             state.wasInCreative = false;
-            state.reset(to, now);
+            state.reset(isNearServerPosition(from, to) ? to : from, now);
             return true;
+        }
+
+        double dx = to.getX() - state.lastPosition.getX();
+        double dz = to.getZ() - state.lastPosition.getZ();
+        double dy = to.getY() - state.lastPosition.getY();
+        if (dx * dx + dy * dy + dz * dz > MAX_PACKET_DISTANCE_SQ) {
+            return setback(player, state, "Move too long for one packet");
         }
 
         boolean currentlyGliding = player.isGliding();
@@ -150,9 +128,6 @@ public class MovementChecker {
         }
         state.wasGliding = currentlyGliding;
 
-        double dx = to.getX() - state.lastPosition.getX();
-        double dz = to.getZ() - state.lastPosition.getZ();
-        double dy = to.getY() - state.lastPosition.getY();
         double packetDistance = Math.sqrt(dx * dx + dz * dz);
         boolean nowOnGround = isVehicle ? PhysicsEngine.isNearGroundAt(to) : clientOnGround;
 
@@ -176,7 +151,7 @@ public class MovementChecker {
                             state.transactionPingNanos / 1_000_000L));
                 }
                 if (state.timerViolations >= cfg.getTimerMaxViolations()) {
-                    return setback(player, "Timer / speed cheat detected");
+                    return setback(player, state, "Timer / speed cheat detected");
                 }
             } else {
                 state.timerViolations = Math.max(0.0, state.timerViolations - 0.25);
@@ -186,9 +161,18 @@ public class MovementChecker {
         boolean speedViolation = false;
         boolean exceededThisPacket = false;
 
+        boolean serverSideAirborne = !PhysicsEngine.isNearGroundAt(to);
+
+        // Players under flight enforcement get no flight allowance at all.
+        FlightEnforcementConfig flightCfg = flightEnforcedPlayers.get(id);
+        boolean flightTolerated = flightCfg == null && !isVehicle;
+        double flightMaxH = flightTolerated ? cfg.getFlightMaxHorizontal() * budgetTicks : 0.0;
+        double flightMaxV = flightTolerated ? cfg.getFlightMaxVertical() * budgetTicks : 0.0;
+
         if (!checkSpecialSpeedExemption(player, state, now, cfg)) {
             double maxAllowed = computeMaxAllowedDisplacementVehicle(
                     player, state, budgetTicks, cfg, isVehicle, to, nowOnGround);
+            if (serverSideAirborne) maxAllowed = Math.max(maxAllowed, flightMaxH);
 
             if (packetDistance > 0.001 && packetDistance > maxAllowed) {
                 double excess = packetDistance - maxAllowed;
@@ -206,16 +190,8 @@ public class MovementChecker {
                 if (state.violationBuffer >= cfg.getViolationThreshold()) {
                     speedViolation = true;
                 }
-            } else {
-                state.violationBuffer = Math.max(0.0,
-                        state.violationBuffer - cfg.getViolationDecay());
             }
-        } else {
-            state.violationBuffer = Math.max(0.0,
-                    state.violationBuffer - cfg.getViolationDecay());
         }
-
-        boolean serverSideAirborne = !PhysicsEngine.isNearGroundAt(to);
 
         boolean normalJump = !isVehicle && state.wasOnGround && !nowOnGround && dy > 0.3;
 
@@ -232,7 +208,10 @@ public class MovementChecker {
         }
         boolean velocityLaunch = false;
 
-        if (cfg.isFlightCheckEnabled() && !isVehicle && !speedViolation && !state.wasOnGround
+        // A client that claims to stand on ground the server cannot find is checked as well.
+        boolean leftGround = !state.wasOnGround || !PhysicsEngine.isNearGroundAt(state.lastPosition);
+
+        if (cfg.isFlightCheckEnabled() && !isVehicle && !speedViolation && leftGround
                 && serverSideAirborne
                 && !checkSpecialSpeedExemption(player, state, now, cfg)) {
 
@@ -267,6 +246,7 @@ public class MovementChecker {
                 }
                 double yTolerance = cfg.getPerTickTolerance() * 1.5 * budgetTicks;
                 double yThreshold = maxDy * cfg.getLeniencyMultiplier() + yTolerance;
+                if (flightMaxV > 0.0) yThreshold = Math.max(yThreshold, flightMaxV);
                 if (dy >= 0 && dy > yThreshold) {
                     if (state.lastVelocityMs > 0
                             && now - state.lastVelocityMs < SERVER_VELOCITY_WINDOW_MS
@@ -284,7 +264,7 @@ public class MovementChecker {
                             velocityLaunch = true;
                             if (plugin.isDebugEnabled()) {
                                 plugin.getLogger().info(String.format(
-                                        "[VG-Y] %s  dy=%.3f explained by explosion knockback (vy=%.2f)",
+                                        "[VG-Y] %s  dy=%.3f explained by server velocity (vy=%.2f)",
                                         player.getName(), dy, launchVy));
                             }
                         }
@@ -305,6 +285,11 @@ public class MovementChecker {
                     }
                 }
             }
+        }
+
+        // Only a packet that is clean on both axes pays the buffer down.
+        if (!exceededThisPacket) {
+            state.violationBuffer = Math.max(0.0, state.violationBuffer - cfg.getViolationDecay());
         }
 
         if (!speedViolation) {
@@ -345,14 +330,10 @@ public class MovementChecker {
 
             state.wasOnGround   = nowOnGround;
             state.lastPosition  = to.clone();
-            if (!exceededThisPacket) {
-                state.lastValidPosition = to.clone();
-            }
         }
 
         state.lastPacketMs = now;
 
-        FlightEnforcementConfig flightCfg = flightEnforcedPlayers.get(id);
         int flightThreshold = flightCfg != null ? flightCfg.airTickThreshold() : 40;
         boolean flyingViolation = false;
 
@@ -376,7 +357,7 @@ public class MovementChecker {
                         + " exempt from flight check: "
                         + (ridingGhast ? "riding ghast"
                            : justUsedRiptide ? "recent riptide"
-                           : recentExplosionKb ? "explosion knockback" : "geyser"));
+                           : recentExplosionKb ? "server velocity" : "geyser"));
             }
         }
 
@@ -385,7 +366,7 @@ public class MovementChecker {
                 plugin.getLogger().info("[VG] " + player.getName()
                         + " flagged for speed (buffer exceeded threshold).");
             }
-            return setback(player, "Excessive speed detected");
+            return setback(player, state, "Excessive speed detected");
         }
 
         if (flyingViolation && state.airTicks >= flightThreshold) {
@@ -393,7 +374,7 @@ public class MovementChecker {
                 groundPlayerForViolation(player);
                 return false;
             }
-            return setback(player, "Illegal flight detected");
+            return setback(player, state, "Illegal flight detected");
         }
 
         if (plugin.isDebugEnabled() && exceededThisPacket) {
@@ -519,23 +500,16 @@ public class MovementChecker {
         return false;
     }
 
-    private boolean setback(Player player, String reason) {
-        PlayerMovementState state = playerStates.get(player.getUniqueId());
-        if (state == null) return false;
-
-        final Location target = state.lastValidPosition != null
-                ? state.lastValidPosition.clone()
-                : player.getLocation();
-
+    private boolean setback(Player player, PlayerMovementState state, String reason) {
         long now = System.currentTimeMillis();
         state.awaitingSetback = true;
-        state.setbackTarget   = target.clone();
+        state.setbackTarget   = null;
         state.lastSetbackMs   = now;
-        state.setbackAnchorTxnId = state.lastSentTransactionId();
+        state.setbackHoldUntilMs = now + SETBACK_HOLD_MS;
         state.violationBuffer = 0.0;
         state.timerViolations = 0.0;
 
-        teleportToTarget(player, target);
+        teleportToServerPosition(player, state);
 
         if (plugin.isDebugEnabled()) {
             plugin.getLogger().info("[VG] Setback " + player.getName() + " - " + reason);
@@ -543,16 +517,47 @@ public class MovementChecker {
         return false;
     }
 
-    private void teleportToTarget(Player player, Location target) {
+    // A setback only ever goes to where the server holds the player. A position a client
+    // claimed could be anywhere and teleporting there is how a setback gets abused.
+    private void teleportToServerPosition(Player player, PlayerMovementState state) {
         new BukkitRunnable() {
             @Override public void run() {
                 if (!player.isOnline()) return;
-                Location current = player.getLocation();
-                target.setYaw(current.getYaw());
-                target.setPitch(current.getPitch());
+                Location target = player.getLocation();
+                // The next transaction leaves after the teleport. Its answer proves the client took it.
+                state.setbackAnchorTxnId = state.lastSentTransactionId();
+                state.setbackTarget = target;
                 player.teleport(target);
             }
         }.runTask(plugin);
+    }
+
+    private static boolean isAtSetbackTarget(Location to, Location target) {
+        double dx = to.getX() - target.getX();
+        double dz = to.getZ() - target.getZ();
+        return dx * dx + dz * dz <= SETBACK_RESYNC_TOLERANCE * SETBACK_RESYNC_TOLERANCE
+                && Math.abs(to.getY() - target.getY()) <= SETBACK_RESYNC_TOLERANCE_Y;
+    }
+
+    private static boolean isNearServerPosition(Location from, Location to) {
+        return from.distanceSquared(to) <= MAX_RESYNC_DISTANCE_SQ;
+    }
+
+    // Resumes tracking once a teleport or a pause is over. A client that is not where the server
+    // holds it is either still catching up or lying and its packet is dropped either way.
+    private static boolean resync(PlayerMovementState state, Location from, Location to,
+                                  long now, boolean clientOnGround) {
+        boolean near = isNearServerPosition(from, to);
+        state.anchor(near ? to : from, now, clientOnGround);
+        return near;
+    }
+
+    // For a packet whose coordinates are not even inside the world.
+    public void rejectMovement(Player player) {
+        PlayerMovementState state = playerStates.get(player.getUniqueId());
+        if (state != null && !state.awaitingSetback) {
+            setback(player, state, "Position outside the world");
+        }
     }
 
     private void groundPlayerForViolation(Player player) {
@@ -675,20 +680,24 @@ public class MovementChecker {
         if (level <= 0) return;
 
         Vector v = player.getLocation().getDirection().multiply(0.75 * (level + 1));
-        recordServerVelocity(player, v.getX(), v.getY(), v.getZ());
+        recordServerVelocity(player, v.getX(), v.getY(), v.getZ(), true);
     }
 
-    public void recordServerVelocity(Player player, double vx, double vy, double vz) {
+    // additive is false when the velocity replaces the one the client had.
+    public void recordServerVelocity(Player player, double vx, double vy, double vz, boolean additive) {
         if (player == null) return;
         PlayerMovementState state = playerStates.get(player.getUniqueId());
         if (state == null) return;
 
         long now = System.currentTimeMillis();
-        boolean stacking = state.lastVelocityMs > 0
-                && now - state.lastVelocityMs < SERVER_VELOCITY_WINDOW_MS;
-        state.pendingVelocityY = (stacking ? Math.max(0.0, state.pendingVelocityY) : 0.0) + vy;
-        state.pendingVelocityH = (stacking ? state.pendingVelocityH : 0.0)
-                + Math.sqrt(vx * vx + vz * vz);
+        long elapsed = now - state.lastVelocityMs;
+        boolean pending = state.lastVelocityMs > 0 && elapsed < SERVER_VELOCITY_WINDOW_MS;
+        double pendingH = pending ? state.pendingVelocityH * (1.0 - (double) elapsed / SERVER_VELOCITY_WINDOW_MS) : 0.0;
+        double pendingY = pending ? Math.max(0.0, state.pendingVelocityY) : 0.0;
+        double horizontal = Math.sqrt(vx * vx + vz * vz);
+
+        state.pendingVelocityH = additive ? pendingH + horizontal : Math.max(pendingH, horizontal);
+        state.pendingVelocityY = additive ? pendingY + vy : Math.max(pendingY, vy);
         state.lastVelocityMs = now;
 
         if (plugin.isDebugEnabled()) {
