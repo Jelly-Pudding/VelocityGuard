@@ -12,6 +12,8 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
@@ -65,8 +67,35 @@ final class Stage {
         });
     }
 
+    // Where the server holds the boat the player rides or the player itself once it is off.
     Location where() {
-        return ask(player::getLocation);
+        return ask(() -> player.getVehicle() != null ? player.getVehicle().getLocation() : player.getLocation());
+    }
+
+    boolean riding() {
+        return ask(player::isInsideVehicle);
+    }
+
+    // Lays blue ice along the lane for a boat to run on.
+    void layIce(int length) {
+        tell(() -> {
+            World world = player.getWorld();
+            for (int x = -2; x < length; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    world.getBlockAt(home.getBlockX() + x, home.getBlockY() - 1, home.getBlockZ() + z)
+                        .setType(Material.BLUE_ICE);
+                }
+            }
+        });
+    }
+
+    // Seats the player at the helm of a boat where its lane starts and says where the boat is.
+    Location board() {
+        return ask(() -> {
+            Entity boat = player.getWorld().spawnEntity(home, EntityType.OAK_BOAT);
+            boat.addPassenger(player);
+            return boat.getLocation();
+        });
     }
 
     boolean gliding() {

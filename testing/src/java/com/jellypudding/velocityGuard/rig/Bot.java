@@ -7,6 +7,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.SimpleChannelInboundHandler;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.PositionAndRotation;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
@@ -32,6 +33,7 @@ import net.minecraft.network.protocol.game.ClientboundAddEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundChunkBatchFinishedPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveVehiclePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
@@ -39,6 +41,7 @@ import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
 import net.minecraft.network.protocol.game.ServerboundChunkBatchReceivedPacket;
 import net.minecraft.network.protocol.game.ServerboundClientTickEndPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.network.protocol.handshake.ClientIntent;
 import net.minecraft.network.protocol.handshake.ClientIntentionPacket;
@@ -66,6 +69,7 @@ final class Bot {
     // A game is busy loading the world when it is first placed and answers a little later.
     private static final int LOADING_MILLIS = 250;
     private static final float CHUNKS_PER_TICK = 20.0F;
+    private static final Object DOOR = new Object();
 
     private final String name;
     private final Channel channel;
@@ -80,6 +84,7 @@ final class Bot {
     private float yaw;
     private float pitch;
     private int teleports;
+    private Vec3 ahead = Vec3.ZERO;
     private ServerboundAcceptTeleportationPacket firstAnswer;
 
     private Bot(String name, Channel channel) {
@@ -87,7 +92,15 @@ final class Bot {
         this.channel = channel;
     }
 
+    // One client goes in at a time. A crowd at the door makes the server late with the first tick
+    // of each of them and vanilla then takes their first answer for a move that is too quick.
     static Bot join(String name, int port) throws InterruptedException {
+        synchronized (DOOR) {
+            return enter(name, port);
+        }
+    }
+
+    private static Bot enter(String name, int port) throws InterruptedException {
         EventLoopGroupHolder io = EventLoopGroupHolder.remote(false);
         Bot[] made = new Bot[1];
         Channel channel = new Bootstrap().group(io.eventLoopGroup()).channel(io.channelCls())
@@ -163,6 +176,11 @@ final class Bot {
         answersPings = answer;
     }
 
+    // A cheat can take a teleport and say it now stands somewhere else.
+    synchronized void answerTeleportsFrom(Vec3 ahead) {
+        this.ahead = ahead;
+    }
+
     void send(Packet<?> packet) {
         channel.writeAndFlush(packet).addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
     }
@@ -174,6 +192,11 @@ final class Bot {
     // A position a game would never hold. The client's own does not change.
     synchronized void sendPositionAt(double x, double y, double z, boolean onGround) {
         send(new ServerboundMovePlayerPacket.PosRot(x, y, z, yaw, pitch, onGround, false));
+    }
+
+    // Whoever steers a boat or a mount tells the server where that is and not where they are.
+    synchronized void sendVehiclePosition(boolean onGround) {
+        send(new ServerboundMoveVehiclePacket(PositionAndRotation.of(position, yaw, 0), onGround));
     }
 
     // The server takes one position a tick and wants to be told when the tick is over.
@@ -239,6 +262,7 @@ final class Bot {
             }
             case ClientboundBundlePacket bundle -> bundle.subPackets().forEach(this::handle);
             case ClientboundPlayerPositionPacket teleport -> take(teleport);
+            case ClientboundMoveVehiclePacket correction -> takeVehicle(correction.movingTo().position());
             case ClientboundSetEntityMotionPacket motion -> {
                 if (motion.id() == entityId) {
                     setVelocity(motion.movement());
@@ -261,7 +285,7 @@ final class Bot {
     private synchronized void take(ClientboundPlayerPositionPacket teleport) {
         PositionMoveRotation now = PositionMoveRotation.calculateAbsolute(
             new PositionMoveRotation(position, velocity, yaw, pitch), teleport.change(), teleport.relatives());
-        position = now.position();
+        position = now.position().add(ahead);
         velocity = now.deltaMovement();
         yaw = now.yRot();
         pitch = now.xRot();
@@ -276,6 +300,13 @@ final class Bot {
         } else {
             firstAnswer = answer;
         }
+    }
+
+    // What a game does when the server puts its boat back. It moves the boat and says where it now is.
+    private synchronized void takeVehicle(Vec3 at) {
+        position = at;
+        teleports++;
+        sendVehiclePosition(true);
     }
 
     private synchronized void finishLoading() {

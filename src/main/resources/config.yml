@@ -1,80 +1,35 @@
-# VelocityGuard Configuration
-#
-# Speed enforcement uses a physics simulation plus a ping-independent timer check.
-# On each movement packet VelocityGuard runs Minecraft's own movement equations to
-# predict the maximum displacement the player could legitimately produce in one
-# tick and separately polices how many packets arrive per real second.
+# VelocityGuard keeps players from travelling too fast. It is lenient on purpose.
+# A cheat is put up with for as long as it stays below the speeds here. A player who
+# keeps going faster is set back. The speeds as they ship stop nothing vanilla can do.
 
-checks:
-  # Global leniency multiplier applied to every max-allowed displacement value.
-  # Raise to allow more movement before a flag fires; lower toward 1.0 for
-  # stricter enforcement. Must be >= 1.0.
-  # For example 1.15 = 15% headroom above the raw physics prediction.
-  # This is the main no-false-positive lever: raise it if legit movement
-  # (jumps, stairs, ice) ever rubberbands; lower it toward 1.0 to catch
-  # smaller speed advantages at the risk of occasional false flags.
-  leniency-multiplier: 1.50
+# Speeds are in blocks per second.
+max-speed:
+  # Walking and sprinting and swimming. A vanilla sprint with jumps is about 7.
+  # Ice and potions and knockback take a vanilla player past this and are still allowed.
+  on-foot: 12
 
-  speed:
-    # Extra displacement slack (blocks) added per expected tick.
-    # Absorbs sub-block floating-point variance between client and server.
-    per-tick-tolerance: 0.12
+  # Flying without wings. Creative flight is about 11 and about 22 at a sprint.
+  flying: 22
 
-    # Accumulated excess displacement (blocks) before a violation fires.
-    # The buffer decays on clean packets so only *sustained* cheating reaches
-    # this value.
-    violation-threshold: 2.0
+  # Climbing straight up through the air. Creative flight climbs at 7.5.
+  # Set this and flying to 0 to stop all flight.
+  climbing: 10
 
-    # Blocks subtracted from the violation buffer per clean (normal) packet.
-    violation-decay: 0.15
+  # Gliding on wings. Rockets reach about 34. A dive may go faster for a moment and is allowed to.
+  gliding: 50
 
-    # Knockback from being hit: the large initial velocity is modelled by
-    # scaling the tracked speed; this controls how long and how strongly.
-    knockback:
-      multiplier: 6.0
-      duration: 1000  # ms over which the allowance linearly fades to 0
+  # Riding or steering anything. The fastest horse reaches about 14.
+  riding: 40
 
-    # Riptide trident boost.
-    riptide:
-      multiplier: 2.5
-      duration: 3000
+  # A boat on ice. Blue ice reaches about 73.
+  riding-on-ice: 80
 
-    elytra:
-      # ms of post-landing buffer: horizontal momentum carries briefly after a glide.
-      landing-duration: 1500
+# Leaves out moves that a sped up game sends ahead of real time. Such a game is then held to the speeds above.
+timer-check: true
 
-    # Vehicle speed multipliers (horse, boat, strider, pig, etc.).
-    vehicle-speed-multiplier: 1.5
+# The server kicks a modified game that sends two positions in one tick.
+# This leaves the second one out and the player is not kicked.
+drop-extra-moves: true
 
-    # Boats on ice can reach much higher speeds; this multiplier is used instead.
-    # Default allows up to ~4.0 b/t (80 b/s) to cover extreme ice-boat runs while
-    # still catching blatant teleport-speed exploits.
-    vehicle-ice-speed-multiplier: 4.3
-
-  timer:
-    # Each movement packet a client sends represents one game tick (50ms).
-    # VelocityGuard accumulates that claimed time and compares it against real
-    # time anchored to a server clock (transactions) the client cannot speed up.
-    enabled: true
-
-    # Network-jitter tolerance in milliseconds.
-    drift-millis: 120
-
-    # Consecutive too-fast packets before a setback fires. Higher is more lenient.
-    max-violations: 5
-
-  flight:
-    # Vertical check. Gravity is simulated each tick (vy = (vy - 0.08) * 0.98)
-    # and a climb beyond what a jump allows is flagged.
-    # Disable if you only want horizontal speed enforcement.
-    enabled: true
-
-    # Flight below these speeds is tolerated. Values are in blocks per second.
-    # Creative flight is about 11 across and 7.5 up. Sprint flying is about 22 across.
-    # Set both to 0 to treat any hover or climb as a violation.
-    max-horizontal-speed: 22.0
-    max-vertical-speed: 10.0
-
-settings:
-  # Verbose per-packet logging. Enable only for testing.
-  debug-mode: false
+# Logs every decision. Only for testing.
+debug: false

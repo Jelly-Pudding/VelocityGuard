@@ -35,10 +35,10 @@ Every case gets a client and a strip of ground of its own and they all play at o
 
 | Kind | What it proves |
 | --- | --- |
-| Honest moves | A walk and a sprint and a sprint with jumps and with Speed II. A fall. A shove from the server. A spear with Lunge III used on the ground and in the air and whilst falling. A glide on wings with a rocket. Plain moves after a teleport. A sprint that goes on after one setback. None may draw a setback and the client and the server must end up agreed. |
-| Cheats that are put up with | Flight at creative speed and at sprint speed. Creative mode at any speed. No setback either. |
-| Cheats that are stopped | Flight and a climb far past the speeds the config allows. A climb that claims to stand on ground. A run at five times a sprint. Wings at four times a rocket. Flight under flight enforcement. Each must be set back and the server may let it no further than an honest player could get. A game at four times its pace must be slowed to about what the speed check allows. |
-| Bad positions | A move of a hundred blocks in one packet. A move to outside the world or to no number at all. A far move sent in the moment a teleport is taken. The server must not move the player and must stay up and plain moves must work again afterwards. |
+| Honest moves | A walk and a sprint and a sprint with jumps and with Speed II. A fall. A shove from the server. A spear with Lunge III used on the ground and in the air and whilst falling. A glide on wings with a rocket. A long dive on wings that ends up faster than the config lets wings go. A boat on blue ice. A ride at the pace of a fast horse. Plain moves after a teleport. A sprint that goes on after one setback. None may draw a setback and the client and the server must end up agreed. |
+| Cheats that are put up with | Flight at creative speed and at sprint speed. A run at twice a sprint. Wings a third faster than a rocket. A ride at twice the pace of a fast horse. A walk in a game that runs at twice its pace. Creative mode at any speed. No setback either. |
+| Cheats that are stopped | Flight and a climb far past the speeds the config allows. Flight that answers each setback from eight blocks further on. A climb that claims to stand on ground. A run at five times a sprint. Wings at three times a rocket. A boat on blue ice at twice its speed. A ride at five times the pace of a fast horse. Flight under flight enforcement. A sprint in a game that runs at four times its pace. Each must be set back and the server may let it no further than the config allows. A rider must keep its seat. |
+| Bad positions | A move of a hundred blocks in one packet. A move to outside the world or to no number at all. A far move sent in the moment a teleport is taken. The server must not move the player and must stay up and plain moves must work again afterwards. A second position in one tick must be left out and the client must not be kicked for it. |
 
 ## Writing a case
 
@@ -55,7 +55,7 @@ private static void sprint(Run run) {
 }
 ```
 
-- `run.mover()` moves the client one tick and sends where it ended up. `walk` is the game's own movement on flat ground and carries a jump and a fall and whatever speed the server sent. `glide` is the same for wings. `fly` takes any step at all and is how a cheat moves.
+- `run.mover()` moves the client one tick and sends where it ended up. `walk` is the game's own movement on flat ground and carries a jump and a fall and whatever speed the server sent. `glide` is the same for wings. `fly` takes any step at all and is how a cheat moves. `ride` steers a boat once `run.board` has seated the player in one.
 - `run.bot()` is the client. It answers teleports and pings by itself the way a game does. `sendPositionAt` sends a position the client does not hold.
 - `run.stage()` is the server's side. It hands out items and effects and teleports and tells where the server holds the player.
 - `run.ticks` keeps the pace of a game. `run.until` plays ticks until something holds and fails with what it waited for.
@@ -67,5 +67,6 @@ Prove a new case both ways. Take the fix out and the case must fail. Put it back
 ## What the rig cannot see
 
 - A real game. The honest moves are the game's movement code written out again for flat ground. A new version that changes that code needs the change made in `Mover` as well.
-- Vehicles and water and ladders. No case rides or swims or climbs yet.
+- Water and ladders. No case swims or climbs yet.
+- Real vehicles. A boat goes where the case steers it and stands in for every mount.
 - Ping. The clients sit on the same machine as the server.

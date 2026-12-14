@@ -24,20 +24,32 @@ final class Cases {
     // Blocks a tick. Creative flight goes this fast across and up and twice as fast at a sprint.
     private static final double FLY_ACROSS = 0.544;
     private static final double FLY_UP = 0.375;
-    // The plugin puts up with flight to these speeds as it ships.
-    private static final double TOLERATED_ACROSS = 22.0 / 20;
-    private static final double TOLERATED_UP = 10.0 / 20;
-    // A sprint on the ground. The plugin allows half as much again and a little slack.
+    // What vanilla reaches at a walk and a sprint and on a rocket and a fast horse and blue ice.
+    private static final double WALK = 0.2158;
     private static final double SPRINT = 0.2806;
-    private static final double GROUND_ALLOWED = SPRINT * 1.5 + 0.12;
+    private static final double ROCKET = 1.68;
+    private static final double FAST_HORSE = 0.73;
+    private static final double ICE_BOAT = 3.6;
+    // The speeds the plugin puts up with as it ships.
+    private static final double ON_FOOT = 12.0 / 20;
+    private static final double FLYING = 22.0 / 20;
+    private static final double CLIMBING = 10.0 / 20;
+    private static final double GLIDING = 50.0 / 20;
+    private static final double RIDING = 40.0 / 20;
+    private static final double RIDING_ON_ICE = 80.0 / 20;
     // What a count of blocks may be off by before a case calls a cheat let through.
     private static final double LOOSE = 1.25;
 
     private static final int TIMER_PACE = 4;
+    private static final int TIMER_SECONDS = 6;
 
     private static final int LUNGE_LEVEL = 3;
     private static final double LUNGE_SPEED = 1.0;
     private static final int CHARGE_TICKS = 30;
+
+    private static final int DIVE_HEIGHT = 260;
+    private static final int DIVE_TICKS = 170;
+    private static final int ICE_LENGTH = 240;
 
     private Cases() {
     }
@@ -54,23 +66,36 @@ final class Cases {
             Case.of("Lunge III in the air draws no setback", run -> lunge(run, Lunge.JUMP)),
             Case.of("Lunge III whilst falling draws no setback", run -> lunge(run, Lunge.FALL)),
             Case.of("a glide on wings with a rocket draws no setback", Cases::glide),
+            Case.of("a long dive on wings draws no setback", Cases::dive),
+            Case.of("a boat on blue ice draws no setback", run -> ride(run, true, ICE_BOAT)),
+            Case.of("a ride at the pace of a fast horse draws no setback", run -> ride(run, false, FAST_HORSE)),
             Case.of("a teleport is followed by plain moves", Cases::teleport),
             Case.of("a sprint goes on after one setback", Cases::sprintThroughSetback),
             Case.of("creative mode flies as fast as it likes", Cases::creative),
             Case.of("flight at creative speed is put up with", Cases::creativeSpeedFlight),
             Case.of("flight at sprint speed is put up with", Cases::sprintSpeedFlight),
+            Case.of("a run at twice a sprint is put up with", Cases::toleratedRun),
+            Case.of("a walk in a game at twice its pace is put up with", Cases::toleratedTimer),
+            Case.of("wings a third faster than a rocket are put up with", Cases::toleratedGlide),
+            Case.of("a ride at twice the pace of a fast horse is put up with", run -> ride(run, false, FAST_HORSE * 2)),
             Case.of("flight at five times creative speed is stopped", Cases::fastFlight),
+            Case.of("flight that answers each setback from further on is stopped", Cases::setbackSurf),
             Case.of("a fast climb is stopped", run -> fastClimb(run, false)),
             Case.of("a fast climb that claims to stand on ground is stopped", run -> fastClimb(run, true)),
             Case.of("a run at five times a sprint is stopped", Cases::fastRun),
-            Case.of("a game at four times its pace is slowed down", Cases::timer),
-            Case.of("wings at four times a rocket are stopped", Cases::fastGlide),
+            Case.of("a sprint in a game at four times its pace is stopped", Cases::timer),
+            Case.of("wings at three times a rocket are stopped", Cases::fastGlide),
+            Case.of("a boat on blue ice at twice its speed is stopped",
+                run -> fastRide(run, true, ICE_BOAT * 2, RIDING_ON_ICE)),
+            Case.of("a ride at five times the pace of a fast horse is stopped",
+                run -> fastRide(run, false, FAST_HORSE * 5, RIDING)),
             Case.of("flight is not put up with under flight enforcement", Cases::enforcedFlight),
             Case.of("a move of a hundred blocks in one packet goes nowhere", Cases::longMove),
             Case.of("a move to outside the world goes nowhere", Cases::outsideWorld),
             Case.of("a far move sent whilst a teleport is taken goes nowhere", run -> moveDuringTeleport(run, 50_000)),
             Case.of("a move outside the world sent whilst a teleport is taken goes nowhere",
-                run -> moveDuringTeleport(run, 9.0E7))
+                run -> moveDuringTeleport(run, 9.0E7)),
+            Case.of("a second position in one tick is left out", Cases::secondPosition)
         );
     }
 
@@ -175,6 +200,56 @@ final class Cases {
         run.expectAgreement();
     }
 
+    // Nothing but the fall drives this glide. It ends up faster than the plugin lets wings go
+    // and is still let through because a dive is where the speed came from.
+    private static void dive(Run run) {
+        takeWing(run, DIVE_HEIGHT);
+        Vec3 start = run.bot().position();
+        run.bot().look(Stage.EAST, 55);
+        run.ticks(DIVE_TICKS, () -> run.mover().glide(false));
+        run.bot().look(Stage.EAST, 0);
+        double[] fastest = new double[1];
+        run.ticks(40, () -> {
+            run.mover().glide(false);
+            fastest[0] = Math.max(fastest[0], run.bot().velocity().horizontalDistance());
+        });
+        run.note("The dive went %.1f blocks and reached %.2f blocks a tick", run.bot().position().x - start.x, fastest[0]);
+        run.expect(fastest[0] > GLIDING, "The dive only brought the glide to %.2f blocks a tick", fastest[0]);
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    // A boat stands in for anything a player steers. The plugin does not tell them apart.
+    private static void ride(Run run, boolean onIce, double speed) {
+        board(run, onIce);
+        Vec3 start = run.bot().position();
+        run.ticks(RUN_TICKS, () -> run.mover().ride(speed));
+        run.note("The ride went %.1f blocks", run.bot().position().x - start.x);
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    private static void fastRide(Run run, boolean onIce, double speed, double allowed) {
+        board(run, onIce);
+        Vec3 start = run.serverPosition();
+        run.ticks(40, () -> run.mover().ride(speed));
+        stopped(run, "across", run.serverPosition().x - start.x, speed * 40, allowed * 40);
+        run.expect(run.stage().riding(), "The player was thrown off its boat");
+
+        run.ticks(REST_TICKS, run.mover()::stand);
+        run.countFromHere();
+        run.ticks(RUN_TICKS, () -> run.mover().ride(FAST_HORSE));
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    private static void board(Run run, boolean onIce) {
+        if (onIce) {
+            run.stage().layIce(ICE_LENGTH);
+        }
+        run.board();
+    }
+
     private static void teleport(Run run) {
         run.place(run.stage().home().add(300, 0, 0));
         run.ticks(RUN_TICKS, () -> run.mover().walk(true, false));
@@ -229,51 +304,88 @@ final class Cases {
         run.expectAgreement();
     }
 
+    private static void toleratedRun(Run run) {
+        sprinting(run);
+        Vec3 start = run.bot().position();
+        run.ticks(RUN_TICKS, () -> run.mover().fly(SPRINT * 2, 0, 0, true));
+        run.note("A run at twice a sprint went %.1f blocks", run.bot().position().x - start.x);
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    private static void toleratedGlide(Run run) {
+        takeWing(run, 90);
+        Vec3 start = run.bot().position();
+        run.ticks(40, () -> run.mover().fly(ROCKET * 4 / 3, 0, 0, false));
+        run.note("Wings a third faster than a rocket went %.1f blocks", run.bot().position().x - start.x);
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
     private static void fastFlight(Run run) {
         run.ticks(10, () -> run.mover().fly(0, FLY_UP, 0, false));
         Vec3 start = run.serverPosition();
         run.ticks(RUN_TICKS, () -> run.mover().fly(FLY_ACROSS * 5, 0, 0, false));
-        stopped(run, "across", run.serverPosition().x - start.x, FLY_ACROSS * 5 * RUN_TICKS, TOLERATED_ACROSS * RUN_TICKS);
+        stopped(run, "across", run.serverPosition().x - start.x, FLY_ACROSS * 5 * RUN_TICKS, FLYING * RUN_TICKS);
+    }
+
+    // A game says where it stands as it answers a teleport and the server moves the player there.
+    // A cheat that answers every setback from eight blocks further on must not get on that way.
+    private static void setbackSurf(Run run) {
+        run.ticks(10, () -> run.mover().fly(0, FLY_UP, 0, false));
+        Vec3 start = run.serverPosition();
+        run.bot().answerTeleportsFrom(new Vec3(8, 0, 0));
+        run.ticks(RUN_TICKS, () -> run.mover().fly(FLY_ACROSS * 5, 0, 0, false));
+        stopped(run, "across", run.serverPosition().x - start.x, FLY_ACROSS * 5 * RUN_TICKS, FLYING * RUN_TICKS);
     }
 
     private static void fastClimb(Run run, boolean claimGround) {
         Vec3 start = run.serverPosition();
         run.ticks(40, () -> run.mover().fly(0, 1.5, 0, claimGround));
-        stopped(run, "up", run.serverPosition().y - start.y, 1.5 * 40, TOLERATED_UP * 40);
+        stopped(run, "up", run.serverPosition().y - start.y, 1.5 * 40, CLIMBING * 40);
     }
 
     private static void fastRun(Run run) {
         sprinting(run);
         Vec3 start = run.serverPosition();
         run.ticks(40, () -> run.mover().fly(SPRINT * 5, 0, 0, true));
-        stopped(run, "across", run.serverPosition().x - start.x, SPRINT * 5 * 40, GROUND_ALLOWED * 40);
+        stopped(run, "across", run.serverPosition().x - start.x, SPRINT * 5 * 40, ON_FOOT * 40);
     }
 
     // Every move is an honest one. There are only four times as many of them in a second. The
-    // timer check gives a second of leeway and is measured once that is spent. It does not hold
-    // such a game to the honest pace. It holds it to about what the speed check allows anyway.
+    // timer check gives a second of leeway and is measured once that is spent. Such a game is
+    // not held to the honest pace. It is held to the speed the plugin allows on foot.
     private static void timer(Run run) {
         sprinting(run);
         long tick = Run.TICK_NANOS / TIMER_PACE;
-        int ticks = 120 * TIMER_PACE;
+        int ticks = 20 * TIMER_SECONDS;
         run.ticks(20 * TIMER_PACE, tick, () -> run.mover().walk(true, false));
         Vec3 start = run.serverPosition();
+        run.ticks(ticks * TIMER_PACE, tick, () -> run.mover().walk(true, false));
+        stopped(run, "along", run.serverPosition().x - start.x, SPRINT * ticks * TIMER_PACE, ON_FOOT * ticks);
+    }
+
+    // A walk at twice the pace of the game covers ground as fast as the plugin lets anyone run.
+    // That is put up with like any other cheat below the limits.
+    private static void toleratedTimer(Run run) {
+        long tick = Run.TICK_NANOS / 2;
+        int ticks = 20 * TIMER_SECONDS * 2;
+        run.ticks(40, tick, () -> run.mover().walk(true, false));
+        Vec3 start = run.serverPosition();
         run.ticks(ticks, tick, () -> run.mover().walk(true, false));
+        run.ticks(REST_TICKS, () -> run.mover().walk(false, false));
         double went = run.serverPosition().x - start.x;
-        double honest = SPRINT * ticks / TIMER_PACE;
-        run.note("The server let the player %.1f blocks along where an honest game goes %.1f", went, honest);
-        run.expectSetback();
-        run.expect(went < honest * 2.6, "A game at %d times its pace got %.1f blocks along. An honest one goes %.1f",
-            TIMER_PACE, went, honest);
-        run.expectConnected();
+        run.note("A walk at twice its pace went %.1f blocks", went);
+        run.expect(went > WALK * ticks * 0.9, "The server only let a walk at twice its pace %.1f blocks along", went);
+        run.expectNoSetback();
+        run.expectAgreement();
     }
 
     private static void fastGlide(Run run) {
         takeWing(run, 90);
         Vec3 start = run.serverPosition();
-        run.ticks(30, () -> run.mover().fly(6, 0, 0, false));
-        // Wings may reach three blocks a tick. Half as much again is allowed.
-        stopped(run, "across", run.serverPosition().x - start.x, 6.0 * 30, 3.0 * 1.5 * 30);
+        run.ticks(30, () -> run.mover().fly(ROCKET * 3, 0, 0, false));
+        stopped(run, "across", run.serverPosition().x - start.x, ROCKET * 3 * 30, GLIDING * 30);
     }
 
     private static void enforcedFlight(Run run) {
@@ -339,6 +451,29 @@ final class Cases {
         run.expectConnected();
     }
 
+    // The server kicks a client whose second position comes before its tick has ended. Every
+    // tick here sends one a step past the first. The server must take the first and never see
+    // the second.
+    private static void secondPosition(Run run) {
+        Bot bot = run.bot();
+        Vec3 start = run.serverPosition();
+        run.ticks(RUN_TICKS, () -> {
+            synchronized (bot) {
+                Vec3 at = bot.position().add(WALK, 0, 0);
+                bot.moveTo(at);
+                bot.sendPosition(true);
+                bot.sendPositionAt(at.x + WALK, at.y, at.z, true);
+                bot.endTick();
+            }
+        });
+        double went = run.serverPosition().x - start.x;
+        run.note("The server took the player %.1f blocks along", went);
+        run.expect(went > 10, "The server only took the player %.1f blocks along", went);
+        run.expectConnected();
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
     // A few plain steps first. The plugin is then past the teleport that set the stage and judges
     // the next packet the way it judges any packet in the middle of play.
     private static Vec3 walkedIn(Run run) {
@@ -366,7 +501,7 @@ final class Cases {
         run.until("the server to open the wings", 40, run.stage()::gliding, () -> run.mover().walk(false, false));
     }
 
-    // A cheat counts as stopped when the server let it no further than an honest player could get.
+    // A cheat counts as stopped when the server let it no further than the config allows.
     private static void stopped(Run run, String way, double went, double wanted, double allowed) {
         run.note("The server let the player %.1f blocks %s of the %.1f it tried", went, way, wanted);
         run.expectSetback();

@@ -96,7 +96,6 @@ public class PlayerMovementState {
     public long lastMovementPlayerClock;
     public long knownPlayerClockTime;
     public boolean hasGottenMovementAfterTransaction;
-    public double timerViolations;
 
     public PlayerMovementState(Location startPosition, long currentTimeMs) {
         this.lastPosition     = startPosition.clone();
@@ -111,13 +110,11 @@ public class PlayerMovementState {
         this.knownPlayerClockTime      = nowNano;
         this.timerBalanceRealTime      = nowNano - 1_000_000_000L;
         this.hasGottenMovementAfterTransaction = false;
-        this.timerViolations           = 0.0;
     }
 
     public void reset(Location position, long currentTimeMs) {
         anchor(position, currentTimeMs, true);
         this.airTicks         = 0;
-        this.timerViolations  = 0.0;
         this.awaitingSetback  = false;
         this.awaitingTeleport = false;
     }

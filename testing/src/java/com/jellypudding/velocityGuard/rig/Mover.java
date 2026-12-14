@@ -27,6 +27,7 @@ final class Mover {
     private final double floor;
     private boolean onGround;
     private boolean sprinting;
+    private boolean riding;
     private double speedFactor = 1;
     private int jumpDelay;
 
@@ -144,9 +145,27 @@ final class Mover {
         }
     }
 
-    // A tick in which the player does not move at all.
+    // From here on the bot steers a boat and the position it holds is the boat's.
+    void board() {
+        riding = true;
+    }
+
+    // One tick at the helm. The boat goes where it is steered whatever a real one could do.
+    void ride(double dx) {
+        synchronized (bot) {
+            bot.moveTo(bot.position().add(dx, 0, 0));
+            bot.sendVehiclePosition(true);
+            bot.endTick();
+        }
+    }
+
+    // A tick in which nothing moves. A game at the helm still says where its boat is.
     void stand() {
-        bot.endTick();
+        if (riding) {
+            ride(0);
+        } else {
+            bot.endTick();
+        }
     }
 
     private void send() {

@@ -93,6 +93,18 @@ final class Run {
         countFromHere();
     }
 
+    // Puts the player in a boat. The server teleports a player to its seat and the boat's place
+    // is only taken once that has come in. From here on the mover steers the boat.
+    void board() {
+        int before = bot.teleports();
+        Location boat = stage.board();
+        until("the seat to reach the client", TELEPORT_TICKS, () -> bot.teleports() > before, mover::stand);
+        bot.moveTo(new Vec3(boat.getX(), boat.getY(), boat.getZ()));
+        mover.board();
+        ticks(SETTLE_TICKS, mover::stand);
+        countFromHere();
+    }
+
     void countFromHere() {
         mark = bot.teleports();
     }

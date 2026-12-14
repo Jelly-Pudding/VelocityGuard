@@ -6,12 +6,17 @@ import com.jellypudding.velocityGuard.utils.MovementUtils;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
+
+import net.minecraft.network.protocol.game.ClientboundMoveVehiclePacket;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 
 import java.util.Map;
 import java.util.UUID;
@@ -39,6 +44,8 @@ public class MovementChecker {
     // get one free move per setback and could outrun the limit that way.
     private static final long SETBACK_HOLD_MS = 150L;
 
+    private static final long VEHICLE_RESYNC_MS = 250L;
+
     private static final long SERVER_VELOCITY_WINDOW_MS = 3_000L;
 
     private static final int MAX_CATCHUP_TICKS = 4;
@@ -48,6 +55,27 @@ public class MovementChecker {
 
     // How far a client may be from the server position and still be taken at its word after a teleport.
     private static final double MAX_RESYNC_DISTANCE_SQ = 10.0 * 10.0;
+
+    // Headroom over what vanilla movement works out to. It keeps stairs and ice and odd terrain from being flagged.
+    private static final double LENIENCY           = 1.5;
+    private static final double PER_TICK_TOLERANCE = 0.12;
+
+    // Blocks of excess a player may build up before a setback and how much a clean packet pays back.
+    private static final double VIOLATION_THRESHOLD = 2.0;
+    private static final double VIOLATION_DECAY     = 0.15;
+
+    private static final double KNOCKBACK_MULTIPLIER  = 6.0;
+    private static final long   KNOCKBACK_DURATION_MS = 1_000L;
+    private static final double RIPTIDE_MULTIPLIER    = 2.5;
+    private static final long   RIPTIDE_DURATION_MS   = 3_000L;
+    private static final double DRAGON_ALLOWANCE      = 500.0;
+    private static final long   DRAGON_ALLOWANCE_MS   = 5_000L;
+
+    // Speed carries on for a moment after a glide ends.
+    private static final double LANDING_CARRY = 3.5 * LENIENCY;
+    private static final long   LANDING_MS    = 1_500L;
+
+    private static final long TIMER_DRIFT_NANOS = 120_000_000L;
 
     public MovementChecker(VelocityGuard plugin) {
         this.plugin = plugin;
@@ -64,6 +92,19 @@ public class MovementChecker {
 
         PlayerMovementState state = playerStates.computeIfAbsent(
                 id, k -> new PlayerMovementState(from, now));
+
+        GameMode gm = player.getGameMode();
+        boolean unchecked = gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR;
+
+        // Every packet claims a tick of time. One that claims time that has not passed is left out
+        // and the next one that is on time carries its distance. A sped up game gains nothing that way.
+        if (!unchecked && cfg.isTimerCheckEnabled() && TimerCheck.onMovement(state, TIMER_DRIFT_NANOS)) {
+            if (plugin.isDebugEnabled()) {
+                plugin.getLogger().info(String.format("[VG-Timer] %s ahead of real time  ping=%dms",
+                        player.getName(), state.transactionPingNanos / 1_000_000L));
+            }
+            return false;
+        }
 
         if (state.awaitingSetback) {
             Location target = state.setbackTarget;
@@ -101,8 +142,7 @@ public class MovementChecker {
             return resync(state, from, to, now, clientOnGround);
         }
 
-        GameMode gm = player.getGameMode();
-        if (gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR) {
+        if (unchecked) {
             state.wasInCreative = true;
             state.anchor(isNearServerPosition(from, to) ? to : from, now, true);
             state.airTicks = 0;
@@ -140,24 +180,6 @@ public class MovementChecker {
             state.lastSlimeContactMs = now;
         }
 
-        if (cfg.isTimerCheckEnabled()) {
-            boolean tooFast = TimerCheck.onMovement(state, cfg.getTimerDriftNanos());
-            if (tooFast) {
-                state.timerViolations += 1.0;
-                if (plugin.isDebugEnabled()) {
-                    plugin.getLogger().info(String.format(
-                            "[VG-Timer] %s  timerViolations=%.1f  ping=%dms",
-                            player.getName(), state.timerViolations,
-                            state.transactionPingNanos / 1_000_000L));
-                }
-                if (state.timerViolations >= cfg.getTimerMaxViolations()) {
-                    return setback(player, state, "Timer / speed cheat detected");
-                }
-            } else {
-                state.timerViolations = Math.max(0.0, state.timerViolations - 0.25);
-            }
-        }
-
         boolean speedViolation = false;
         boolean exceededThisPacket = false;
 
@@ -165,14 +187,12 @@ public class MovementChecker {
 
         // Players under flight enforcement get no flight allowance at all.
         FlightEnforcementConfig flightCfg = flightEnforcedPlayers.get(id);
-        boolean flightTolerated = flightCfg == null && !isVehicle;
-        double flightMaxH = flightTolerated ? cfg.getFlightMaxHorizontal() * budgetTicks : 0.0;
-        double flightMaxV = flightTolerated ? cfg.getFlightMaxVertical() * budgetTicks : 0.0;
+        boolean flying = serverSideAirborne && flightCfg == null && !isVehicle;
+        double maxClimb = flying ? cfg.getMaxClimbing() * budgetTicks : 0.0;
 
         if (!checkSpecialSpeedExemption(player, state, now, cfg)) {
-            double maxAllowed = computeMaxAllowedDisplacementVehicle(
-                    player, state, budgetTicks, cfg, isVehicle, to, nowOnGround);
-            if (serverSideAirborne) maxAllowed = Math.max(maxAllowed, flightMaxH);
+            double maxAllowed = maxAllowedDisplacement(
+                    player, state, budgetTicks, cfg, isVehicle, flying, to, nowOnGround);
 
             if (packetDistance > 0.001 && packetDistance > maxAllowed) {
                 double excess = packetDistance - maxAllowed;
@@ -187,7 +207,7 @@ public class MovementChecker {
                             isVehicle ? " (vehicle)" : ""));
                 }
 
-                if (state.violationBuffer >= cfg.getViolationThreshold()) {
+                if (state.violationBuffer >= VIOLATION_THRESHOLD) {
                     speedViolation = true;
                 }
             }
@@ -211,7 +231,7 @@ public class MovementChecker {
         // A client that claims to stand on ground the server cannot find is checked as well.
         boolean leftGround = !state.wasOnGround || !PhysicsEngine.isNearGroundAt(state.lastPosition);
 
-        if (cfg.isFlightCheckEnabled() && !isVehicle && !speedViolation && leftGround
+        if (!isVehicle && !speedViolation && leftGround
                 && serverSideAirborne
                 && !checkSpecialSpeedExemption(player, state, now, cfg)) {
 
@@ -224,9 +244,9 @@ public class MovementChecker {
                     || (state.lastSlimeContactMs > 0
                             && now - state.lastSlimeContactMs < 1_000)
                     || (state.lastDamageMs > 0
-                            && now - state.lastDamageMs < cfg.getKnockbackDuration())
+                            && now - state.lastDamageMs < KNOCKBACK_DURATION_MS)
                     || (state.lastRiptideMs > 0
-                            && now - state.lastRiptideMs < cfg.getRiptideDuration());
+                            && now - state.lastRiptideMs < RIPTIDE_DURATION_MS);
 
             if (!yExempt) {
                 if (MovementUtils.isInGeyserColumn(to)) {
@@ -244,9 +264,9 @@ public class MovementChecker {
                     maxDy += vy;
                     vy = (vy - gravityVal) * PhysicsEngine.VERTICAL_DRAG;
                 }
-                double yTolerance = cfg.getPerTickTolerance() * 1.5 * budgetTicks;
-                double yThreshold = maxDy * cfg.getLeniencyMultiplier() + yTolerance;
-                if (flightMaxV > 0.0) yThreshold = Math.max(yThreshold, flightMaxV);
+                double yTolerance = PER_TICK_TOLERANCE * 1.5 * budgetTicks;
+                double yThreshold = maxDy * LENIENCY + yTolerance;
+                if (maxClimb > 0.0) yThreshold = Math.max(yThreshold, maxClimb);
                 if (dy >= 0 && dy > yThreshold) {
                     if (state.lastVelocityMs > 0
                             && now - state.lastVelocityMs < SERVER_VELOCITY_WINDOW_MS
@@ -258,7 +278,7 @@ public class MovementChecker {
                             kMaxDy += kvy;
                             kvy = (kvy - gravityVal) * PhysicsEngine.VERTICAL_DRAG;
                         }
-                        if (dy <= kMaxDy * cfg.getLeniencyMultiplier() + yTolerance) {
+                        if (dy <= kMaxDy * LENIENCY + yTolerance) {
                             state.pendingVelocityY = 0.0;
                             effectiveVelocityY = launchVy;
                             velocityLaunch = true;
@@ -279,7 +299,7 @@ public class MovementChecker {
                                     player.getName(), dy, maxDy, effectiveVelocityY,
                                     budgetTicks, state.violationBuffer));
                         }
-                        if (state.violationBuffer >= cfg.getViolationThreshold()) {
+                        if (state.violationBuffer >= VIOLATION_THRESHOLD) {
                             speedViolation = true;
                         }
                     }
@@ -289,18 +309,18 @@ public class MovementChecker {
 
         // Only a packet that is clean on both axes pays the buffer down.
         if (!exceededThisPacket) {
-            state.violationBuffer = Math.max(0.0, state.violationBuffer - cfg.getViolationDecay());
+            state.violationBuffer = Math.max(0.0, state.violationBuffer - VIOLATION_DECAY);
         }
 
         if (!speedViolation) {
             double actualPerTick = packetDistance / expectedTicks;
 
             if (isVehicle) {
-                state.trackedSpeed = Math.min(actualPerTick, PhysicsEngine.MAX_VEHICLE_SPEED);
+                state.trackedSpeed = Math.min(actualPerTick, cfg.getMaxRiding());
             } else {
                 boolean isJumpTick = (state.wasOnGround || jumpLaunched) && !nowOnGround;
                 double maxPerTick = currentlyGliding
-                        ? PhysicsEngine.simulateElytraHorizontal(state.trackedSpeed, state.trackedVelocityY)
+                        ? maxGlideSpeed(state, cfg, now)
                         : PhysicsEngine.simulateOneTick(
                                 state.trackedSpeed,
                                 PhysicsEngine.isNearGroundAt(state.lastPosition) && !isJumpTick,
@@ -386,52 +406,64 @@ public class MovementChecker {
         return true;
     }
 
-    private double computeMaxAllowedDisplacement(Player player, PlayerMovementState state,
-                                                 int ticks, Location to, ConfigManager cfg,
-                                                 boolean toOnGround) {
+    private double maxAllowedDisplacement(Player player, PlayerMovementState state, int ticks,
+                                          ConfigManager cfg, boolean isVehicle, boolean flying,
+                                          Location to, boolean toOnGround) {
+        if (isVehicle) return maxRidingDisplacement(player, state, ticks, cfg);
+
+        double tolerated = Math.max(cfg.getMaxOnFoot(), flying ? cfg.getMaxFlying() : 0.0) * ticks;
+        return Math.max(tolerated, maxVanillaDisplacement(player, state, ticks, cfg, to, toOnGround));
+    }
+
+    // The most a vanilla player could cover. It is allowed whatever the config says.
+    private double maxVanillaDisplacement(Player player, PlayerMovementState state, int ticks,
+                                          ConfigManager cfg, Location to, boolean toOnGround) {
         long now = System.currentTimeMillis();
 
         if (player.isGliding()) {
-            double maxH = PhysicsEngine.simulateElytraHorizontal(state.trackedSpeed, state.trackedVelocityY);
-            return maxH * ticks * cfg.getLeniencyMultiplier()
-                    + cfg.getPerTickTolerance() * ticks;
+            return maxGlideSpeed(state, cfg, now) * ticks + PER_TICK_TOLERANCE * ticks;
         }
 
-        if (state.elytraLandingMs > 0
-                && now - state.elytraLandingMs < cfg.getElytraLandingDuration()) {
-            return state.trackedSpeed * ticks * 3.5 * cfg.getLeniencyMultiplier()
-                    + cfg.getPerTickTolerance() * ticks;
+        double simulated = maxSimulatedDisplacement(player, state, ticks, to, toOnGround, now);
+        if (state.elytraLandingMs > 0 && now - state.elytraLandingMs < LANDING_MS) {
+            double carried = Math.min(state.trackedSpeed * LANDING_CARRY, cfg.getMaxGliding());
+            return Math.max(simulated, carried * ticks + PER_TICK_TOLERANCE * ticks);
         }
+        return simulated;
+    }
+
+    // A glide may go as fast as the config says. Past that it only keeps what a dive or the server gave it.
+    private double maxGlideSpeed(PlayerMovementState state, ConfigManager cfg, long now) {
+        return Math.max(cfg.getMaxGliding(),
+                PhysicsEngine.glideAfterDive(velocityBoostedSpeed(state, now), state.trackedVelocityY));
+    }
+
+    private double maxSimulatedDisplacement(Player player, PlayerMovementState state, int ticks,
+                                            Location to, boolean toOnGround, long now) {
+        double startSpeed = velocityBoostedSpeed(state, now);
 
         if (state.lastDamageMs > 0) {
             long elapsed = now - state.lastDamageMs;
-            if (state.lastDragonDamage && elapsed < 5_000) {
-                return 500.0 * ticks;
+            if (state.lastDragonDamage && elapsed < DRAGON_ALLOWANCE_MS) {
+                return DRAGON_ALLOWANCE * ticks;
             }
-            if (elapsed < cfg.getKnockbackDuration()) {
-                double kbFactor = cfg.getKnockbackMultiplier()
-                        * (1.0 - (double) elapsed / cfg.getKnockbackDuration());
-                double kbTracked = state.trackedSpeed * (1.0 + kbFactor);
+            if (elapsed < KNOCKBACK_DURATION_MS) {
+                double boost = KNOCKBACK_MULTIPLIER * (1.0 - (double) elapsed / KNOCKBACK_DURATION_MS);
                 return computeSimulatedMax(player, state,
-                        Math.max(kbTracked, velocityBoostedSpeed(state, now)),
-                        ticks, to, cfg, toOnGround);
+                        Math.max(state.trackedSpeed * (1.0 + boost), startSpeed), ticks, to, toOnGround);
             }
         }
 
         if (state.lastRiptideMs > 0) {
             long elapsed = now - state.lastRiptideMs;
-            if (elapsed < cfg.getRiptideDuration()) {
-                double rtFactor = cfg.getRiptideMultiplier()
-                        * (1.0 - (double) elapsed / cfg.getRiptideDuration());
-                double rtTracked = state.trackedSpeed * (1.0 + rtFactor);
+            if (elapsed < RIPTIDE_DURATION_MS) {
+                double boost = RIPTIDE_MULTIPLIER * (1.0 - (double) elapsed / RIPTIDE_DURATION_MS);
                 return computeSimulatedMax(player, state,
-                        Math.max(rtTracked, velocityBoostedSpeed(state, now)),
-                        ticks, to, cfg, toOnGround);
+                        Math.max(state.trackedSpeed * (1.0 + boost), startSpeed), ticks, to, toOnGround);
             }
         }
 
-        return computeSimulatedMax(player, state, velocityBoostedSpeed(state, now),
-                ticks, to, cfg, toOnGround);
+        return computeSimulatedMax(player, state, startSpeed, ticks, to, toOnGround);
     }
 
     private double velocityBoostedSpeed(PlayerMovementState state, long now) {
@@ -447,7 +479,7 @@ public class MovementChecker {
 
     private double computeSimulatedMax(Player player, PlayerMovementState state,
                                        double startSpeed, int ticks, Location to,
-                                       ConfigManager cfg, boolean toOnGround) {
+                                       boolean toOnGround) {
         boolean onGround  = state.wasOnGround;
         boolean inLiquid  = MovementUtils.isInLiquid(player);
         boolean sprinting = player.isSprinting();
@@ -468,29 +500,19 @@ public class MovementChecker {
             totalMax += speed;
         }
 
-        return totalMax * cfg.getLeniencyMultiplier()
-                + cfg.getPerTickTolerance() * ticks;
+        return totalMax * LENIENCY + PER_TICK_TOLERANCE * ticks;
     }
 
-    private double computeMaxAllowedDisplacementVehicle(Player player, PlayerMovementState state,
-                                                        int ticks, ConfigManager cfg,
-                                                        boolean isVehicle, Location to,
-                                                        boolean toOnGround) {
-        if (!isVehicle) {
-            return computeMaxAllowedDisplacement(player, state, ticks, to, cfg, toOnGround);
-        }
-
+    private double maxRidingDisplacement(Player player, PlayerMovementState state,
+                                         int ticks, ConfigManager cfg) {
         long now = System.currentTimeMillis();
         if (state.lastDamageMs > 0 && state.lastDragonDamage
-                && now - state.lastDamageMs < 5_000) {
-            return 500.0 * ticks;
+                && now - state.lastDamageMs < DRAGON_ALLOWANCE_MS) {
+            return DRAGON_ALLOWANCE * ticks;
         }
 
-        double vMult = MovementUtils.isOnIce(player)
-                ? cfg.getVehicleIceSpeedMultiplier()
-                : cfg.getVehicleSpeedMultiplier();
-        return PhysicsEngine.MAX_VEHICLE_SPEED * vMult * ticks * cfg.getLeniencyMultiplier()
-                + cfg.getPerTickTolerance() * ticks;
+        double max = MovementUtils.isOnIce(player) ? cfg.getMaxRidingOnIce() : cfg.getMaxRiding();
+        return max * ticks + PER_TICK_TOLERANCE * ticks;
     }
 
     private boolean checkSpecialSpeedExemption(Player player, PlayerMovementState state,
@@ -502,14 +524,23 @@ public class MovementChecker {
 
     private boolean setback(Player player, PlayerMovementState state, String reason) {
         long now = System.currentTimeMillis();
-        state.awaitingSetback = true;
-        state.setbackTarget   = null;
-        state.lastSetbackMs   = now;
-        state.setbackHoldUntilMs = now + SETBACK_HOLD_MS;
-        state.violationBuffer = 0.0;
-        state.timerViolations = 0.0;
+        if (player.isInsideVehicle()) {
+            // A rider keeps the seat. The allowance stays spent until clean moves pay it back.
+            state.violationBuffer = VIOLATION_THRESHOLD;
+            state.lastPacketMs    = now;
+            if (now - state.lastSetbackMs >= VEHICLE_RESYNC_MS) {
+                state.lastSetbackMs = now;
+                sendVehicleBack(player);
+            }
+        } else {
+            state.awaitingSetback = true;
+            state.setbackTarget   = null;
+            state.lastSetbackMs   = now;
+            state.setbackHoldUntilMs = now + SETBACK_HOLD_MS;
+            state.violationBuffer = 0.0;
 
-        teleportToServerPosition(player, state);
+            teleportToServerPosition(player, state);
+        }
 
         if (plugin.isDebugEnabled()) {
             plugin.getLogger().info("[VG] Setback " + player.getName() + " - " + reason);
@@ -528,6 +559,20 @@ public class MovementChecker {
                 state.setbackAnchorTxnId = state.lastSentTransactionId();
                 state.setbackTarget = target;
                 player.teleport(target);
+            }
+        }.runTask(plugin);
+    }
+
+    // What vanilla does about a vehicle that moved too quickly. The client puts it back where the server has it.
+    private void sendVehicleBack(Player player) {
+        new BukkitRunnable() {
+            @Override public void run() {
+                if (!player.isOnline()) return;
+                ServerPlayer rider = ((CraftPlayer) player).getHandle();
+                Entity vehicle = rider.getRootVehicle();
+                if (vehicle != rider) {
+                    rider.connection.send(ClientboundMoveVehiclePacket.fromEntity(vehicle));
+                }
             }
         }.runTask(plugin);
     }

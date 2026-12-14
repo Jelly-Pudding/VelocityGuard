@@ -19,6 +19,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.game.ClientboundAddEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket;
+import net.minecraft.network.protocol.game.ServerboundClientTickEndPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
@@ -147,8 +149,21 @@ public class PacketListener implements Listener {
             }
 
             channel.pipeline().addBefore("packet_handler", HANDLER_NAME, new ChannelDuplexHandler() {
+                // Set by a position that went on to the server and cleared when the client ends its tick.
+                private boolean positionThisTick;
+
                 @Override
                 public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+                    boolean position = msg instanceof ServerboundMovePlayerPacket move && move.hasPosition();
+                    // The server kicks for a second position in one tick.
+                    if (position && positionThisTick && plugin.getConfigManager().dropsExtraMoves()) {
+                        if (plugin.isDebugEnabled()) {
+                            plugin.getLogger().info("[VG-Extra] " + player.getName()
+                                    + " sent a second position in one tick - left out");
+                        }
+                        return;
+                    }
+
                     try {
                         if (msg instanceof ServerboundPongPacket pong) {
                             if (plugin.getMovementChecker().handlePong(
@@ -186,6 +201,13 @@ public class PacketListener implements Listener {
                         else if (msg instanceof ServerboundPlayerActionPacket action
                                 && action.getAction() == ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM) {
                             plugin.getMovementChecker().recordRiptideRelease(player);
+                        }
+                        // The answer to a teleport says where the client is and vanilla moves the player
+                        // there unchecked. Only a move packet may move a player.
+                        else if (msg instanceof ServerboundAcceptTeleportationPacket accept) {
+                            Location held = player.getLocation();
+                            msg = new ServerboundAcceptTeleportationPacket(accept.id(),
+                                    held.getX(), held.getY(), held.getZ(), accept.yRot(), accept.xRot());
                         }
                         else if (msg instanceof ServerboundMoveVehiclePacket vehiclePacket) {
                             Entity vehicle = player.getVehicle();
@@ -226,6 +248,12 @@ public class PacketListener implements Listener {
                                 plugin.getLogger().warning("Error processing packet: " + e.getMessage());
                             });
                         }
+                    }
+
+                    if (position) {
+                        positionThisTick = true;
+                    } else if (msg instanceof ServerboundClientTickEndPacket) {
+                        positionThisTick = false;
                     }
 
                     // Pass the packet along if it wasn't cancelled...

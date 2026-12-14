@@ -38,19 +38,14 @@ public final class PhysicsEngine {
     private static final double WATER_DRAG  = 0.800;
     private static final double WATER_INPUT = 0.040;
 
-    // Flat per-tick speed cap for all vehicle movement.
-    public static final double MAX_VEHICLE_SPEED = 0.85;
-
     // Elytra horizontal physics.
-    private static final double ELYTRA_DRAG             = 0.99;
-    private static final double ELYTRA_DIVE_FACTOR      = 0.20;
-    public static final double ELYTRA_FIREWORK_TERMINAL = 3.0;
+    private static final double ELYTRA_DRAG        = 0.99;
+    private static final double ELYTRA_DIVE_FACTOR = 0.20;
 
-    // Max horizontal speed a gliding player could legitimately reach next tick.
-    public static double simulateElytraHorizontal(double currentHorizontal, double prevVelocityY) {
-        double dive     = Math.max(0.0, -prevVelocityY) * ELYTRA_DIVE_FACTOR;
-        double firework = Math.max(0.0, ELYTRA_FIREWORK_TERMINAL - currentHorizontal) * 0.5 + 0.15;
-        return (currentHorizontal + dive) * ELYTRA_DRAG + firework;
+    // Fastest a glide can be next tick on the speed it had and what a dive adds to it.
+    public static double glideAfterDive(double currentHorizontal, double prevVelocityY) {
+        double dive = Math.max(0.0, -prevVelocityY) * ELYTRA_DIVE_FACTOR;
+        return (currentHorizontal + dive) * ELYTRA_DRAG;
     }
 
     private static final float SLIPPERINESS_DEFAULT  = 0.600f;
