@@ -33,12 +33,15 @@ final class Cases {
     // The speeds the plugin puts up with as it ships.
     private static final double ON_FOOT = 12.0 / 20;
     private static final double FLYING = 22.0 / 20;
-    private static final double CLIMBING = 10.0 / 20;
+    private static final double CLIMBING = 15.0 / 20;
     private static final double GLIDING = 50.0 / 20;
     private static final double RIDING = 40.0 / 20;
     private static final double RIDING_ON_ICE = 80.0 / 20;
     // What a count of blocks may be off by before a case calls a cheat let through.
     private static final double LOOSE = 1.25;
+
+    private static final int STALLS = 3;
+    private static final int STALL_TICKS = 24;
 
     private static final int TIMER_PACE = 4;
     private static final int TIMER_SECONDS = 6;
@@ -74,10 +77,13 @@ final class Cases {
             Case.of("creative mode flies as fast as it likes", Cases::creative),
             Case.of("flight at creative speed is put up with", Cases::creativeSpeedFlight),
             Case.of("flight at sprint speed is put up with", Cases::sprintSpeedFlight),
+            Case.of("a climb at 1.7 times creative speed is put up with", Cases::toleratedClimb),
             Case.of("a run at twice a sprint is put up with", Cases::toleratedRun),
             Case.of("a walk in a game at twice its pace is put up with", Cases::toleratedTimer),
             Case.of("wings a third faster than a rocket are put up with", Cases::toleratedGlide),
             Case.of("a ride at twice the pace of a fast horse is put up with", run -> ride(run, false, FAST_HORSE * 2)),
+            Case.of("flight low over the ground and along it is put up with", Cases::lowFlight),
+            Case.of("flight whose moves arrive a second late and all at once is put up with", Cases::lateMoves),
             Case.of("flight at five times creative speed is stopped", Cases::fastFlight),
             Case.of("flight that answers each setback from further on is stopped", Cases::setbackSurf),
             Case.of("a fast climb is stopped", run -> fastClimb(run, false)),
@@ -304,6 +310,14 @@ final class Cases {
         run.expectAgreement();
     }
 
+    private static void toleratedClimb(Run run) {
+        Vec3 start = run.bot().position();
+        run.ticks(RUN_TICKS, () -> run.mover().fly(0, FLY_UP * 1.7, 0, false));
+        run.note("The climb went %.1f blocks", run.bot().position().y - start.y);
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
     private static void toleratedRun(Run run) {
         sprinting(run);
         Vec3 start = run.bot().position();
@@ -318,6 +332,42 @@ final class Cases {
         Vec3 start = run.bot().position();
         run.ticks(40, () -> run.mover().fly(ROCKET * 4 / 3, 0, 0, false));
         run.note("Wings a third faster than a rocket went %.1f blocks", run.bot().position().x - start.x);
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    // Flight half a block up and then flight that slides along the ground itself. Neither is a
+    // run. The speed on foot is for a player who stands on a block and reports it.
+    private static void lowFlight(Run run) {
+        run.ticks(1, () -> run.mover().fly(0, 0.5, 0, false));
+        Vec3 start = run.bot().position();
+        run.ticks(RUN_TICKS, () -> run.mover().fly(FLY_ACROSS * 2, 0, 0, false));
+        run.ticks(1, () -> run.mover().fly(0, -0.5, 0, false));
+        run.ticks(RUN_TICKS, () -> run.mover().fly(FLY_ACROSS * 2, 0, 0, false));
+        run.note("Low flight went %.1f blocks", run.bot().position().x - start.x);
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    // A stall on the server or on the line holds moves up and the server then handles them all
+    // in one tick. Its own speed check counts blocks a tick and would throw the player back.
+    // That check only counts strictly once it has seen the player hold still.
+    private static void lateMoves(Run run) {
+        Bot bot = run.bot();
+        run.ticks(10, () -> run.mover().fly(0, FLY_UP, 0, false));
+        run.ticks(REST_TICKS, () -> run.mover().fly(0, 0, 0, false));
+        run.ticks(REST_TICKS, () -> run.mover().fly(FLY_ACROSS * 2, 0, 0, false));
+        for (int stall = 0; stall < STALLS; stall++) {
+            run.ticks(STALL_TICKS, () -> { });
+            synchronized (bot) {
+                for (int late = 0; late < STALL_TICKS; late++) {
+                    bot.moveTo(bot.position().add(FLY_ACROSS * 2, 0, 0));
+                    bot.sendPosition(false);
+                    bot.endTick();
+                }
+            }
+            run.ticks(REST_TICKS, () -> run.mover().fly(FLY_ACROSS * 2, 0, 0, false));
+        }
         run.expectNoSetback();
         run.expectAgreement();
     }

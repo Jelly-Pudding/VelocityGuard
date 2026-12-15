@@ -189,10 +189,14 @@ public class MovementChecker {
         FlightEnforcementConfig flightCfg = flightEnforcedPlayers.get(id);
         boolean flying = serverSideAirborne && flightCfg == null && !isVehicle;
         double maxClimb = flying ? cfg.getMaxClimbing() * budgetTicks : 0.0;
+        // Low flight is flight. The speed on foot is for a player who stands on a block and reports it.
+        boolean onFoot = nowOnGround && PhysicsEngine.isStandingAt(to);
+        boolean flightSpeed = flying || (flightCfg == null && !isVehicle && !onFoot);
 
-        if (!checkSpecialSpeedExemption(player, state, now, cfg)) {
+        boolean exempt = checkSpecialSpeedExemption(player, state, now, cfg);
+        if (!exempt) {
             double maxAllowed = maxAllowedDisplacement(
-                    player, state, budgetTicks, cfg, isVehicle, flying, to, nowOnGround);
+                    player, state, budgetTicks, cfg, isVehicle, flightSpeed, to, nowOnGround);
 
             if (packetDistance > 0.001 && packetDistance > maxAllowed) {
                 double excess = packetDistance - maxAllowed;
@@ -232,8 +236,7 @@ public class MovementChecker {
         boolean leftGround = !state.wasOnGround || !PhysicsEngine.isNearGroundAt(state.lastPosition);
 
         if (!isVehicle && !speedViolation && leftGround
-                && serverSideAirborne
-                && !checkSpecialSpeedExemption(player, state, now, cfg)) {
+                && serverSideAirborne && !exempt) {
 
             boolean yExempt = currentlyGliding
                     || MovementUtils.isInLiquid(player)
@@ -403,7 +406,16 @@ public class MovementChecker {
                     player.getName(), packetDistance, budgetTicks, state.violationBuffer));
         }
 
+        if (!exempt) {
+            state.vouch(to);
+        }
         return true;
+    }
+
+    // True for a move the speed checks have passed. The server's own speed check then has no say in it.
+    public boolean hasPassed(Player player, Location to) {
+        PlayerMovementState state = playerStates.get(player.getUniqueId());
+        return state != null && state.vouchedFor(to.getX(), to.getY(), to.getZ());
     }
 
     private double maxAllowedDisplacement(Player player, PlayerMovementState state, int ticks,

@@ -12,6 +12,7 @@
 - **Adaptive Exemptions**: Handles knockback, spear lunges, explosion launches (wind charges, wind burst maces, TNT), velocity set by other plugins, riptide, geysers, elytra landing, potions, boats, horses, swimming, levitation, and happy ghasts automatically.
 - **Tolerated Cheats**: Flight and speed cheats below the limits are left alone. Anything faster is stopped. Set `flying` and `climbing` to 0 to stop all flight.
 - **No Kick For Extra Positions**: The server kicks a modified client that sends two positions in one tick. The second one is left out instead and the player stays on.
+- **One Judge Of Speed**: The server has a speed check of its own that counts blocks per server tick. Moves that pile up behind a stall trip it and the player is thrown back. A move VelocityGuard has passed is not judged a second time.
 - **Developer API**: Lets other plugins enforce no-fly zones on specific players on demand.
 
 ## Installation
@@ -28,16 +29,16 @@ In `config.yml`:
 
 # Speeds are in blocks per second.
 max-speed:
-  # Walking and sprinting and swimming. A vanilla sprint with jumps is about 7.
+  # Walking and sprinting with the feet on the ground. A vanilla sprint with jumps is about 7.
   # Ice and potions and knockback take a vanilla player past this and are still allowed.
   on-foot: 12
 
-  # Flying without wings. Creative flight is about 11 and about 22 at a sprint.
+  # Anything off the ground without wings. Creative flight is about 11 and about 22 at a sprint.
   flying: 22
 
   # Climbing straight up through the air. Creative flight climbs at 7.5.
   # Set this and flying to 0 to stop all flight.
-  climbing: 10
+  climbing: 15
 
   # Gliding on wings. Rockets reach about 34. A dive may go faster for a moment and is allowed to.
   gliding: 50
@@ -64,7 +65,7 @@ A `config.yml` from a version before 3.9 has a different layout. It is moved to 
 ## How It Works
 1. The plugin intercepts `ServerboundMovePlayerPacket` on the Netty thread before the server processes it. Each position-changing packet is treated as exactly one game tick.
 2. A transaction (ping) packet is sent to each player every server tick; the client must echo it back immediately, giving a server-anchored clock the client cannot speed up. Each movement packet adds 50 ms to a running balance. A packet that would put the balance ahead of real time comes from a client that sends more than 20 a second and is ignored. The next packet that is on time carries its distance and is checked like any other.
-3. Minecraft's ground/air movement equations are run for the tick, applying block friction (normal, ice, blue ice, slime), air drag, sprint/jump boost, water drag, and Speed/Slowness potion modifiers. The result is the most a vanilla player could move in that single tick. The player is allowed the larger of that and the configured limit for how they are moving. A glide only goes past `gliding` on speed it built up by diving. Anything a player rides or steers is held to `riding` or `riding-on-ice` alone.
+3. Minecraft's ground/air movement equations are run for the tick, applying block friction (normal, ice, blue ice, slime), air drag, sprint/jump boost, water drag, and Speed/Slowness potion modifiers. The result is the most a vanilla player could move in that single tick. The player is allowed the larger of that and the configured limit for how they are moving. Only a player who stands on a block and reports it is held to `on-foot`. Everything else off the ground is held to `flying` and that takes in low flight. A glide only goes past `gliding` on speed it built up by diving. Anything a player rides or steers is held to `riding` or `riding-on-ice` alone.
 4. The player's Y velocity is simulated under gravity (`vy = (vy − 0.08) × 0.98` per tick), predicting the maximum upward displacement from the last known velocity. A climb counts as excess once it is beyond both that prediction and `climbing`.
 5. Any excess accumulates in a per-player violation buffer that decays on clean packets. When the buffer is full the offending packet is dropped and the player is set back to where the server holds them. Tracking resumes from there once the client has confirmed the teleport. A rider is not teleported. The boat or mount is put back the way vanilla does it and the rider stays on.
 

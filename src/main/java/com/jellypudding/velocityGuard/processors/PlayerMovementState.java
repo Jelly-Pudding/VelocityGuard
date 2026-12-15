@@ -2,6 +2,7 @@ package com.jellypudding.velocityGuard.processors;
 
 import org.bukkit.Location;
 
+import java.util.Arrays;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -97,10 +98,30 @@ public class PlayerMovementState {
     public long knownPlayerClockTime;
     public boolean hasGottenMovementAfterTransaction;
 
+    // The last moves that passed the speed checks. The server thread may get to them much later.
+    private static final int VOUCHED_KEPT = 256;
+    private final double[] vouched = new double[VOUCHED_KEPT * 3];
+    private int vouchedNext;
+
     public PlayerMovementState(Location startPosition, long currentTimeMs) {
         this.lastPosition     = startPosition.clone();
         this.lastPacketMs     = currentTimeMs;
+        Arrays.fill(vouched, Double.NaN);
         initTimer();
+    }
+
+    public synchronized void vouch(Location to) {
+        vouched[vouchedNext]     = to.getX();
+        vouched[vouchedNext + 1] = to.getY();
+        vouched[vouchedNext + 2] = to.getZ();
+        vouchedNext = (vouchedNext + 3) % vouched.length;
+    }
+
+    public synchronized boolean vouchedFor(double x, double y, double z) {
+        for (int i = 0; i < vouched.length; i += 3) {
+            if (vouched[i] == x && vouched[i + 1] == y && vouched[i + 2] == z) return true;
+        }
+        return false;
     }
 
     private void initTimer() {

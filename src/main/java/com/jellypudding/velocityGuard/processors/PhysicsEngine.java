@@ -94,6 +94,22 @@ public final class PhysicsEngine {
         return false;
     }
 
+    // How far above a block the feet may be and still count as resting on it.
+    private static final double STANDING_REACH = 0.1;
+
+    // True only when the feet rest on a block. A player a step above the ground is in flight.
+    public static boolean isStandingAt(Location loc) {
+        for (double x = -0.3; x <= 0.3; x += 0.3) {
+            for (double z = -0.3; z <= 0.3; z += 0.3) {
+                Block b = loc.clone().add(x, -STANDING_REACH, z).getBlock();
+                if (b.isPassable()) continue;
+                double above = loc.getY() - b.getBoundingBox().getMaxY();
+                if (above >= 0.0 && above <= STANDING_REACH) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isSolid(Block b) {
         return switch (b.getType()) {
             case AIR, CAVE_AIR, VOID_AIR, WATER, LAVA -> false;

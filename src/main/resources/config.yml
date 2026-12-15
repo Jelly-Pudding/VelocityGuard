@@ -4,16 +4,16 @@
 
 # Speeds are in blocks per second.
 max-speed:
-  # Walking and sprinting and swimming. A vanilla sprint with jumps is about 7.
+  # Walking and sprinting with the feet on the ground. A vanilla sprint with jumps is about 7.
   # Ice and potions and knockback take a vanilla player past this and are still allowed.
   on-foot: 12
 
-  # Flying without wings. Creative flight is about 11 and about 22 at a sprint.
+  # Anything off the ground without wings. Creative flight is about 11 and about 22 at a sprint.
   flying: 22
 
   # Climbing straight up through the air. Creative flight climbs at 7.5.
   # Set this and flying to 0 to stop all flight.
-  climbing: 10
+  climbing: 15
 
   # Gliding on wings. Rockets reach about 34. A dive may go faster for a moment and is allowed to.
   gliding: 50

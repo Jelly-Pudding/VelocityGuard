@@ -4,6 +4,7 @@ import com.jellypudding.velocityGuard.api.VelocityGuardAPI;
 import com.jellypudding.velocityGuard.commands.VelocityGuardCommand;
 import com.jellypudding.velocityGuard.listeners.PacketListener;
 import com.jellypudding.velocityGuard.listeners.DamageListener;
+import com.jellypudding.velocityGuard.listeners.FailedMoveListener;
 import com.jellypudding.velocityGuard.listeners.TeleportListener;
 import com.jellypudding.velocityGuard.listeners.TridentListener;
 import com.jellypudding.velocityGuard.managers.ConfigManager;
@@ -45,6 +46,7 @@ public final class VelocityGuard extends JavaPlugin {
         getServer().getPluginManager().registerEvents(this.damageListener, this);
         getServer().getPluginManager().registerEvents(this.teleportListener, this);
         getServer().getPluginManager().registerEvents(this.tridentListener, this);
+        getServer().getPluginManager().registerEvents(new FailedMoveListener(this), this);
 
         // Register commands
         VelocityGuardCommand command = new VelocityGuardCommand(this);
