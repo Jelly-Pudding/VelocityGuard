@@ -89,6 +89,32 @@ final class Stage {
         });
     }
 
+    // Raises the start of the lane by one block and leaves a drop where it ends.
+    void layLedge(int length) {
+        tell(() -> {
+            World world = player.getWorld();
+            for (int x = -2; x < length; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    world.getBlockAt(home.getBlockX() + x, home.getBlockY(), home.getBlockZ() + z)
+                        .setType(x < 2 ? Material.AIR : Material.STONE);
+                }
+            }
+        });
+    }
+
+    // Bars the lane off from side to side.
+    void layBars(int at) {
+        tell(() -> {
+            World world = player.getWorld();
+            for (int y = 0; y < 3; y++) {
+                for (int z = -4; z <= 4; z++) {
+                    world.getBlockAt(home.getBlockX() + at, home.getBlockY() + y, home.getBlockZ() + z)
+                        .setType(Material.IRON_BARS);
+                }
+            }
+        });
+    }
+
     // Seats the player at the helm of a boat where its lane starts and says where the boat is.
     Location board() {
         return ask(() -> {

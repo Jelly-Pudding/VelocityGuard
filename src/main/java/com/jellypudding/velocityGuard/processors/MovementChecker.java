@@ -1,8 +1,10 @@
 package com.jellypudding.velocityGuard.processors;
 
 import com.jellypudding.velocityGuard.VelocityGuard;
+import com.jellypudding.velocityGuard.api.PlayerGroundedEvent;
 import com.jellypudding.velocityGuard.managers.ConfigManager;
 import com.jellypudding.velocityGuard.utils.MovementUtils;
+import org.bukkit.FluidCollisionMode;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -12,6 +14,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
 
 import net.minecraft.network.protocol.game.ClientboundMoveVehiclePacket;
@@ -77,6 +80,9 @@ public class MovementChecker {
 
     private static final long TIMER_DRIFT_NANOS = 120_000_000L;
 
+    private static final Vector DOWN       = new Vector(0, -1, 0);
+    private static final double HALF_WIDTH = 0.3;
+
     public MovementChecker(VelocityGuard plugin) {
         this.plugin = plugin;
         startStationaryGroundCheck();
@@ -133,12 +139,6 @@ public class MovementChecker {
                 state.awaitingTeleport = false;
                 state.settleUntilMs    = 0;
             }
-            return resync(state, from, to, now, clientOnGround);
-        }
-
-        if (now < state.blockedUntilMs) return false;
-        if (state.blockedUntilMs > 0) {
-            state.blockedUntilMs = 0;
             return resync(state, from, to, now, clientOnGround);
         }
 
@@ -389,12 +389,18 @@ public class MovementChecker {
                 plugin.getLogger().info("[VG] " + player.getName()
                         + " flagged for speed (buffer exceeded threshold).");
             }
+            // Put back in the air the player would only be judged there again.
+            if (flightCfg != null && flightCfg.groundOnViolation()
+                    && serverSideAirborne && !isVehicle && !currentlyGliding) {
+                ground(player, state);
+                return false;
+            }
             return setback(player, state, "Excessive speed detected");
         }
 
         if (flyingViolation && state.airTicks >= flightThreshold) {
             if (flightCfg != null && flightCfg.groundOnViolation()) {
-                groundPlayerForViolation(player);
+                ground(player, state);
                 return false;
             }
             return setback(player, state, "Illegal flight detected");
@@ -545,12 +551,7 @@ public class MovementChecker {
                 sendVehicleBack(player);
             }
         } else {
-            state.awaitingSetback = true;
-            state.setbackTarget   = null;
-            state.lastSetbackMs   = now;
-            state.setbackHoldUntilMs = now + SETBACK_HOLD_MS;
-            state.violationBuffer = 0.0;
-
+            awaitSetback(state, now);
             teleportToServerPosition(player, state);
         }
 
@@ -560,19 +561,65 @@ public class MovementChecker {
         return false;
     }
 
+    private static void awaitSetback(PlayerMovementState state, long now) {
+        state.awaitingSetback = true;
+        state.setbackTarget   = null;
+        state.lastSetbackMs   = now;
+        state.setbackHoldUntilMs = now + SETBACK_HOLD_MS;
+        state.violationBuffer = 0.0;
+    }
+
     // A setback only ever goes to where the server holds the player. A position a client
     // claimed could be anywhere and teleporting there is how a setback gets abused.
     private void teleportToServerPosition(Player player, PlayerMovementState state) {
         new BukkitRunnable() {
             @Override public void run() {
                 if (!player.isOnline()) return;
-                Location target = player.getLocation();
-                // The next transaction leaves after the teleport. Its answer proves the client took it.
-                state.setbackAnchorTxnId = state.lastSentTransactionId();
-                state.setbackTarget = target;
-                player.teleport(target);
+                teleportBack(player, state, player.getLocation());
             }
         }.runTask(plugin);
+    }
+
+    private static void teleportBack(Player player, PlayerMovementState state, Location target) {
+        // The next transaction leaves after the teleport. Its answer proves the client took it.
+        state.setbackAnchorTxnId = state.lastSentTransactionId();
+        state.setbackTarget = target;
+        player.teleport(target);
+    }
+
+    // Where flight is not allowed it ends on the ground. A player held in the air only stutters there.
+    private void ground(Player player, PlayerMovementState state) {
+        awaitSetback(state, System.currentTimeMillis());
+        state.airTicks = 0;
+        new BukkitRunnable() {
+            @Override public void run() {
+                if (!player.isOnline()) return;
+                player.setFallDistance(0);
+                teleportBack(player, state, groundBelow(player.getLocation()));
+                new PlayerGroundedEvent(player).callEvent();
+
+                if (plugin.isDebugEnabled()) {
+                    plugin.getLogger().info("[VG] Grounded " + player.getName()
+                            + " after flight violation.");
+                }
+            }
+        }.runTask(plugin);
+    }
+
+    // The first thing under any part of the player. Over the void it is where the player already is.
+    private static Location groundBelow(Location at) {
+        double reach = at.getY() - at.getWorld().getMinHeight();
+        double drop  = Double.MAX_VALUE;
+        for (double x = -HALF_WIDTH; x <= HALF_WIDTH; x += HALF_WIDTH) {
+            for (double z = -HALF_WIDTH; z <= HALF_WIDTH; z += HALF_WIDTH) {
+                RayTraceResult hit = at.getWorld().rayTraceBlocks(at.clone().add(x, 0, z), DOWN, reach,
+                        FluidCollisionMode.ALWAYS, true);
+                if (hit != null) {
+                    drop = Math.min(drop, at.getY() - hit.getHitPosition().getY());
+                }
+            }
+        }
+        return drop == Double.MAX_VALUE ? at : at.clone().subtract(0, drop, 0);
     }
 
     // What vanilla does about a vehicle that moved too quickly. The client puts it back where the server has it.
@@ -617,23 +664,6 @@ public class MovementChecker {
         }
     }
 
-    private void groundPlayerForViolation(Player player) {
-        PlayerMovementState state = playerStates.get(player.getUniqueId());
-        if (state == null) return;
-        state.blockedUntilMs = System.currentTimeMillis() + 1_000L;
-        state.airTicks = 0;
-
-        if (plugin.isDebugEnabled()) {
-            new BukkitRunnable() {
-                @Override public void run() {
-                    if (!player.isOnline()) return;
-                    plugin.getLogger().info("[VG] Grounded " + player.getName()
-                            + " after flight violation.");
-                }
-            }.runTask(plugin);
-        }
-    }
-
     private void startStationaryGroundCheck() {
         new BukkitRunnable() {
             @Override public void run() {
@@ -647,8 +677,8 @@ public class MovementChecker {
                     UUID id    = entry.getKey();
                     PlayerMovementState state = playerStates.get(id);
 
-                    if (state != null && now < state.blockedUntilMs) continue;
-                    if (state != null && now - state.lastPacketMs < 1_000L) continue;
+                    if (state == null || state.awaitingSetback) continue;
+                    if (now - state.lastPacketMs < 1_000L) continue;
 
                     Player player = plugin.getServer().getPlayer(id);
                     if (player == null || !player.isOnline()) continue;
@@ -659,7 +689,7 @@ public class MovementChecker {
                     if (MovementUtils.isNearGround(player)
                             || MovementUtils.isInLiquid(player)) continue;
 
-                    groundPlayerForViolation(player);
+                    ground(player, state);
                 }
             }
         }.runTaskTimer(plugin, 20L, 10L);
@@ -673,7 +703,6 @@ public class MovementChecker {
         PlayerMovementState state = playerStates.computeIfAbsent(
                 id, k -> new PlayerMovementState(player.getLocation(), now));
         state.reset(player.getLocation(), now);
-        state.blockedUntilMs = 0;
         state.lastDamageMs   = 0;
         state.lastRiptideMs  = 0;
         state.lastVelocityMs = 0;

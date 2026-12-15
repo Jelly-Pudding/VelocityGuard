@@ -99,7 +99,7 @@ VelocityGuardAPI api = vg.getAPI();
 api.enableFlightEnforcement(player);
 
 // Control what happens on violation:
-//   true  = teleport to highest solid block (default)
+//   true  = teleport to the ground below the player (default)
 //   false = standard VelocityGuard setback behaviour
 api.enableFlightEnforcement(player, false);
 
@@ -120,6 +120,8 @@ api.disableFlightEnforcement(player);
 // Query whether enforcement is currently active for a player.
 api.isFlightEnforcementActive(player);
 ```
+
+A `PlayerGroundedEvent` is fired each time a player is put on the ground this way.
 
 Player data is cleaned up automatically on disconnect, so you only need to call `disableFlightEnforcement` on zone exit, not on quit.
 

@@ -4,6 +4,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
+import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -53,6 +55,9 @@ final class Cases {
     private static final int DIVE_HEIGHT = 260;
     private static final int DIVE_TICKS = 170;
     private static final int ICE_LENGTH = 240;
+    private static final int LEDGE_LENGTH = 24;
+    private static final int BARS_AT = 6;
+    private static final int HOVER_HEIGHT = 15;
 
     private Cases() {
     }
@@ -83,7 +88,9 @@ final class Cases {
             Case.of("wings a third faster than a rocket are put up with", Cases::toleratedGlide),
             Case.of("a ride at twice the pace of a fast horse is put up with", run -> ride(run, false, FAST_HORSE * 2)),
             Case.of("flight low over the ground and along it is put up with", Cases::lowFlight),
+            Case.of("a descent off a ledge with sneak held is put up with", Cases::sneakOffLedge),
             Case.of("flight whose moves arrive a second late and all at once is put up with", Cases::lateMoves),
+            Case.of("bars stop a player with sneak held", Cases::sneakThroughBars),
             Case.of("flight at five times creative speed is stopped", Cases::fastFlight),
             Case.of("flight that answers each setback from further on is stopped", Cases::setbackSurf),
             Case.of("a fast climb is stopped", run -> fastClimb(run, false)),
@@ -96,6 +103,9 @@ final class Cases {
             Case.of("a ride at five times the pace of a fast horse is stopped",
                 run -> fastRide(run, false, FAST_HORSE * 5, RIDING)),
             Case.of("flight is not put up with under flight enforcement", Cases::enforcedFlight),
+            Case.of("flight under flight enforcement ends on the ground", Cases::groundedFlight),
+            Case.of("a hover under flight enforcement ends on the ground", Cases::groundedHover),
+            Case.of("a jump and a fall under flight enforcement draw no setback", Cases::enforcedFall),
             Case.of("a move of a hundred blocks in one packet goes nowhere", Cases::longMove),
             Case.of("a move to outside the world goes nowhere", Cases::outsideWorld),
             Case.of("a far move sent whilst a teleport is taken goes nowhere", run -> moveDuringTeleport(run, 50_000)),
@@ -349,6 +359,32 @@ final class Cases {
         run.expectAgreement();
     }
 
+    // The server knows nothing of the flight. To it this is a player on foot who sneaks over an edge.
+    private static void sneakOffLedge(Run run) {
+        run.stage().layLedge(LEDGE_LENGTH);
+        run.ticks(4, () -> run.mover().fly(0, 0.35, 0, false));
+        run.ticks(LEDGE_LENGTH / 2, () -> run.mover().fly(FLY_ACROSS, 0, 0, false));
+        sneak(run);
+        run.ticks(RUN_TICKS, () -> run.mover().fly(FLY_ACROSS * 1.7, -0.02, 0, false));
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    // The bars are thin enough for one step to begin before them and end behind them.
+    private static void sneakThroughBars(Run run) {
+        run.stage().layBars(BARS_AT);
+        Vec3 start = run.serverPosition();
+        sneak(run);
+        run.ticks(RUN_TICKS, () -> run.mover().fly(FLY_ACROSS * 1.7, 0, 0, false));
+        double went = run.serverPosition().x - start.x;
+        run.note("The server let the player %.1f blocks along with bars at %d", went, BARS_AT);
+        run.expect(went < BARS_AT, "The player got through the bars");
+    }
+
+    private static void sneak(Run run) {
+        run.bot().send(new ServerboundPlayerInputPacket(new Input(false, false, false, false, false, true, false)));
+    }
+
     // A stall on the server or on the line holds moves up and the server then handles them all
     // in one tick. Its own speed check counts blocks a tick and would throw the player back.
     // That check only counts strictly once it has seen the player hold still.
@@ -448,6 +484,39 @@ final class Cases {
         run.expect(went < FLY_ACROSS * 2 * RUN_TICKS * 0.75,
             "Flight at sprint speed got %.1f blocks along under flight enforcement", went);
         run.expectConnected();
+    }
+
+    private static void groundedFlight(Run run) {
+        double ground = run.serverPosition().y;
+        aloft(run, HOVER_HEIGHT);
+        run.stage().enforceFlight(true);
+        run.ticks(RUN_TICKS, () -> run.mover().fly(FLY_ACROSS, 0, 0, false));
+        landed(run, ground);
+    }
+
+    private static void groundedHover(Run run) {
+        double ground = run.serverPosition().y;
+        aloft(run, HOVER_HEIGHT);
+        run.stage().enforceFlight(true);
+        run.ticks(RUN_TICKS, () -> run.mover().fly(0, 0, 0, false));
+        landed(run, ground);
+    }
+
+    private static void landed(Run run, double ground) {
+        double above = run.serverPosition().y - ground;
+        run.note("The flight ended %.1f blocks above the ground", above);
+        run.expect(above < 2, "The player was still %.1f blocks up", above);
+        run.expectAgreement();
+        run.expectConnected();
+    }
+
+    private static void enforcedFall(Run run) {
+        run.stage().enforceFlight(true);
+        sprinting(run);
+        run.ticks(RUN_TICKS, () -> run.mover().walk(true, true));
+        run.ticks(REST_TICKS, () -> run.mover().walk(false, false));
+        run.expectNoSetback();
+        fall(run);
     }
 
     private static void longMove(Run run) {
