@@ -36,7 +36,7 @@ public class ConfigManager {
         maxOnFoot      = perTick(config, "max-speed.on-foot",       12.0);
         maxFlying      = perTick(config, "max-speed.flying",        22.0);
         maxClimbing    = perTick(config, "max-speed.climbing",      15.0);
-        maxGliding     = perTick(config, "max-speed.gliding",       50.0);
+        maxGliding     = perTick(config, "max-speed.gliding",       65.0);
         maxRiding      = perTick(config, "max-speed.riding",        40.0);
         maxRidingOnIce = perTick(config, "max-speed.riding-on-ice", 80.0);
 

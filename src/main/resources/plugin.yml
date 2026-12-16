@@ -1,5 +1,5 @@
 name: VelocityGuard
-version: '3.9'
+version: '3.10'
 main: com.jellypudding.velocityGuard.VelocityGuard
 api-version: '26.4'
 description: A simple and lightweight plugin to mitigate flight and extreme speed cheats

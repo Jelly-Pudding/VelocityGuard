@@ -36,7 +36,7 @@ final class Cases {
     private static final double ON_FOOT = 12.0 / 20;
     private static final double FLYING = 22.0 / 20;
     private static final double CLIMBING = 15.0 / 20;
-    private static final double GLIDING = 50.0 / 20;
+    private static final double GLIDING = 65.0 / 20;
     private static final double RIDING = 40.0 / 20;
     private static final double RIDING_ON_ICE = 80.0 / 20;
     // What a count of blocks may be off by before a case calls a cheat let through.
@@ -51,9 +51,12 @@ final class Cases {
     private static final int LUNGE_LEVEL = 3;
     private static final double LUNGE_SPEED = 1.0;
     private static final int CHARGE_TICKS = 30;
+    private static final int LUNGES = 4;
+    // How soon a wooden spear is ready again. No other spear is as quick.
+    private static final int LUNGE_TICKS = 13;
 
-    private static final int DIVE_HEIGHT = 260;
-    private static final int DIVE_TICKS = 170;
+    private static final int DIVE_HEIGHT = 380;
+    private static final int DIVE_TICKS = 330;
     private static final int ICE_LENGTH = 240;
     private static final int LEDGE_LENGTH = 24;
     private static final int BARS_AT = 6;
@@ -73,6 +76,7 @@ final class Cases {
             Case.of("Lunge III on the ground draws no setback", run -> lunge(run, Lunge.GROUND)),
             Case.of("Lunge III in the air draws no setback", run -> lunge(run, Lunge.JUMP)),
             Case.of("Lunge III whilst falling draws no setback", run -> lunge(run, Lunge.FALL)),
+            Case.of("Lunge III over and over and then wings draws no setback", Cases::lungesIntoGlide),
             Case.of("a glide on wings with a rocket draws no setback", Cases::glide),
             Case.of("a long dive on wings draws no setback", Cases::dive),
             Case.of("a boat on blue ice draws no setback", run -> ride(run, true, ICE_BOAT)),
@@ -85,7 +89,7 @@ final class Cases {
             Case.of("a climb at 1.7 times creative speed is put up with", Cases::toleratedClimb),
             Case.of("a run at twice a sprint is put up with", Cases::toleratedRun),
             Case.of("a walk in a game at twice its pace is put up with", Cases::toleratedTimer),
-            Case.of("wings a third faster than a rocket are put up with", Cases::toleratedGlide),
+            Case.of("wings nearly twice as fast as a rocket are put up with", Cases::toleratedGlide),
             Case.of("a ride at twice the pace of a fast horse is put up with", run -> ride(run, false, FAST_HORSE * 2)),
             Case.of("flight low over the ground and along it is put up with", Cases::lowFlight),
             Case.of("a descent off a ledge with sneak held is put up with", Cases::sneakOffLedge),
@@ -192,14 +196,43 @@ final class Cases {
         }
 
         Vec3 start = run.bot().position();
-        run.bot().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STAB, BlockPos.ZERO,
-            Direction.DOWN));
+        stab(run);
         run.until("the lunge to reach the client", 40, () -> run.bot().velocity().x > LUNGE_SPEED,
             () -> run.mover().walk(false, false));
         run.ticks(RUN_TICKS, () -> run.mover().walk(false, false));
         run.note("The lunge carried the player %.1f blocks", run.bot().position().x - start.x);
         run.expectNoSetback();
         run.expectAgreement();
+    }
+
+    // Each lunge adds to what is left of the one before. Wings opened on the last carry the speed on.
+    private static void lungesIntoGlide(Run run) {
+        run.stage().hold(Material.WOODEN_SPEAR, "lunge", LUNGE_LEVEL);
+        run.stage().wearElytra();
+        run.ticks(CHARGE_TICKS, run.mover()::stand);
+        aloft(run, 150);
+        Vec3 start = run.bot().position();
+        for (int lunge = 1; lunge < LUNGES; lunge++) {
+            stab(run);
+            run.ticks(LUNGE_TICKS, () -> run.mover().walk(false, false));
+        }
+        stab(run);
+        run.until("the last lunge to reach the client", 40, () -> run.bot().velocity().x > LUNGE_SPEED,
+            () -> run.mover().walk(false, false));
+        double fastest = run.bot().velocity().x;
+        openWings(run);
+        run.ticks(RUN_TICKS, () -> run.mover().glide(false));
+        run.note("The lunges and the glide went %.1f blocks and reached %.2f blocks a tick",
+            run.bot().position().x - start.x, fastest);
+        run.expect(fastest > 1.5, "The lunges only reached %.2f blocks a tick", fastest);
+        run.expect(run.stage().gliding(), "The server never opened the wings");
+        run.expectNoSetback();
+        run.expectAgreement();
+    }
+
+    private static void stab(Run run) {
+        run.bot().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STAB, BlockPos.ZERO,
+            Direction.DOWN));
     }
 
     private static void glide(Run run) {
@@ -340,8 +373,8 @@ final class Cases {
     private static void toleratedGlide(Run run) {
         takeWing(run, 90);
         Vec3 start = run.bot().position();
-        run.ticks(40, () -> run.mover().fly(ROCKET * 4 / 3, 0, 0, false));
-        run.note("Wings a third faster than a rocket went %.1f blocks", run.bot().position().x - start.x);
+        run.ticks(40, () -> run.mover().fly(ROCKET * 1.9, 0, 0, false));
+        run.note("Wings nearly twice as fast as a rocket went %.1f blocks", run.bot().position().x - start.x);
         run.expectNoSetback();
         run.expectAgreement();
     }
@@ -615,9 +648,13 @@ final class Cases {
         run.stage().wearElytra();
         aloft(run, height);
         run.ticks(3, () -> run.mover().walk(false, false));
+        openWings(run);
+        run.until("the server to open the wings", 40, run.stage()::gliding, () -> run.mover().walk(false, false));
+    }
+
+    private static void openWings(Run run) {
         run.bot().send(new ServerboundPlayerCommandPacket(run.stage().handle(),
             ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
-        run.until("the server to open the wings", 40, run.stage()::gliding, () -> run.mover().walk(false, false));
     }
 
     // A cheat counts as stopped when the server let it no further than the config allows.

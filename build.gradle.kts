@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.jellypudding"
-version = "3.9"
+version = "3.10"
 
 repositories {
     mavenCentral()
