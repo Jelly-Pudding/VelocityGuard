@@ -41,7 +41,7 @@ max-speed:
   climbing: 15
 
   # Gliding on wings. Rockets reach about 34. A dive may go faster for a moment and is allowed to.
-  gliding: 65
+  gliding: 105
 
   # Riding or steering anything. The fastest horse reaches about 14.
   riding: 40

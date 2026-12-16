@@ -36,7 +36,7 @@ final class Cases {
     private static final double ON_FOOT = 12.0 / 20;
     private static final double FLYING = 22.0 / 20;
     private static final double CLIMBING = 15.0 / 20;
-    private static final double GLIDING = 65.0 / 20;
+    private static final double GLIDING = 105.0 / 20;
     private static final double RIDING = 40.0 / 20;
     private static final double RIDING_ON_ICE = 80.0 / 20;
     // What a count of blocks may be off by before a case calls a cheat let through.
@@ -89,7 +89,7 @@ final class Cases {
             Case.of("a climb at 1.7 times creative speed is put up with", Cases::toleratedClimb),
             Case.of("a run at twice a sprint is put up with", Cases::toleratedRun),
             Case.of("a walk in a game at twice its pace is put up with", Cases::toleratedTimer),
-            Case.of("wings nearly twice as fast as a rocket are put up with", Cases::toleratedGlide),
+            Case.of("wings three times as fast as a rocket are put up with", Cases::toleratedGlide),
             Case.of("a ride at twice the pace of a fast horse is put up with", run -> ride(run, false, FAST_HORSE * 2)),
             Case.of("flight low over the ground and along it is put up with", Cases::lowFlight),
             Case.of("a descent off a ledge with sneak held is put up with", Cases::sneakOffLedge),
@@ -101,7 +101,7 @@ final class Cases {
             Case.of("a fast climb that claims to stand on ground is stopped", run -> fastClimb(run, true)),
             Case.of("a run at five times a sprint is stopped", Cases::fastRun),
             Case.of("a sprint in a game at four times its pace is stopped", Cases::timer),
-            Case.of("wings at three times a rocket are stopped", Cases::fastGlide),
+            Case.of("wings at five times a rocket are stopped", Cases::fastGlide),
             Case.of("a boat on blue ice at twice its speed is stopped",
                 run -> fastRide(run, true, ICE_BOAT * 2, RIDING_ON_ICE)),
             Case.of("a ride at five times the pace of a fast horse is stopped",
@@ -249,8 +249,7 @@ final class Cases {
         run.expectAgreement();
     }
 
-    // Nothing but the fall drives this glide. It ends up faster than the plugin lets wings go
-    // and is still let through because a dive is where the speed came from.
+    // Nothing but the fall drives this glide. A long dive is the fastest wings go in vanilla.
     private static void dive(Run run) {
         takeWing(run, DIVE_HEIGHT);
         Vec3 start = run.bot().position();
@@ -263,7 +262,7 @@ final class Cases {
             fastest[0] = Math.max(fastest[0], run.bot().velocity().horizontalDistance());
         });
         run.note("The dive went %.1f blocks and reached %.2f blocks a tick", run.bot().position().x - start.x, fastest[0]);
-        run.expect(fastest[0] > GLIDING, "The dive only brought the glide to %.2f blocks a tick", fastest[0]);
+        run.expect(fastest[0] > ROCKET * 2, "The dive only brought the glide to %.2f blocks a tick", fastest[0]);
         run.expectNoSetback();
         run.expectAgreement();
     }
@@ -373,8 +372,8 @@ final class Cases {
     private static void toleratedGlide(Run run) {
         takeWing(run, 90);
         Vec3 start = run.bot().position();
-        run.ticks(40, () -> run.mover().fly(ROCKET * 1.9, 0, 0, false));
-        run.note("Wings nearly twice as fast as a rocket went %.1f blocks", run.bot().position().x - start.x);
+        run.ticks(40, () -> run.mover().fly(ROCKET * 3, 0, 0, false));
+        run.note("Wings three times as fast as a rocket went %.1f blocks", run.bot().position().x - start.x);
         run.expectNoSetback();
         run.expectAgreement();
     }
@@ -503,8 +502,8 @@ final class Cases {
     private static void fastGlide(Run run) {
         takeWing(run, 90);
         Vec3 start = run.serverPosition();
-        run.ticks(30, () -> run.mover().fly(ROCKET * 3, 0, 0, false));
-        stopped(run, "across", run.serverPosition().x - start.x, ROCKET * 3 * 30, GLIDING * 30);
+        run.ticks(30, () -> run.mover().fly(ROCKET * 5, 0, 0, false));
+        stopped(run, "across", run.serverPosition().x - start.x, ROCKET * 5 * 30, GLIDING * 30);
     }
 
     private static void enforcedFlight(Run run) {
