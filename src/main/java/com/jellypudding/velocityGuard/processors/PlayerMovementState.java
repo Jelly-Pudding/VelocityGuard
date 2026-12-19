@@ -69,8 +69,8 @@ public class PlayerMovementState {
     // Air-tick counter for flight detection.
     public int airTicks;
 
-    // Set while the player is in creative/spectator so that the first
-    // survival packet after a gamemode switch is accepted without checking.
+    // Set while the player is in creative/spectator. The first survival packet
+    // after a gamemode switch is then accepted without checking.
     public boolean wasInCreative;
 
     // Transaction / ping system (server-anchored clock).

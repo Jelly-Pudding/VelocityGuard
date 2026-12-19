@@ -1,5 +1,5 @@
 # VelocityGuard Plugin
-**VelocityGuard** is a lenient anti-cheat plugin for Minecraft Paper 26.4. It keeps players from travelling too fast and nothing more. Players can still fly and use speed cheats as long as they stay below a few speed limits you set. The limits as they ship stop nothing a vanilla player can do. Although it was custom built for [minecraftoffline.net](https://www.minecraftoffline.net), any server can use it. A developer API is also provided for other plugins to enforce flight checks on specific players on demand (e.g. within a no-fly zone).
+**VelocityGuard** is a lenient anti-cheat plugin for Minecraft Paper 26.4.1. It keeps players from travelling too fast and nothing more. Players can still fly and use speed cheats as long as they stay below a few speed limits you set. The limits as they ship stop nothing a vanilla player can do. Although it was custom built for [minecraftoffline.net](https://www.minecraftoffline.net), any server can use it. A developer API is also provided for other plugins to enforce flight checks on specific players on demand (e.g. within a no-fly zone).
 
 ## Features
 - **Straightforward Settings**: Six speed limits in blocks per second. One each for going on foot and flying and climbing and gliding and riding and riding on ice.
