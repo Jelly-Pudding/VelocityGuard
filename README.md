@@ -126,7 +126,7 @@ A `PlayerGroundedEvent` is fired each time a player is put on the ground this wa
 Player data is cleaned up automatically on disconnect, so you only need to call `disableFlightEnforcement` on zone exit, not on quit.
 
 ## Testing
-`./gradlew rig` starts a Paper server with the plugin on it and plays scripted clients against it. See [testing/README.md](testing/README.md).
+`./gradlew rig` starts a Paper server with the plugin on it and plays scripted clients against it. See [testing/README.md](https://github.com/Jelly-Pudding/VelocityGuard/blob/main/testing/README.md).
 
 ## Support Me
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/K3K715TC1R)
